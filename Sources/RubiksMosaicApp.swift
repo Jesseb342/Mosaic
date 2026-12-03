@@ -41,11 +41,35 @@ enum FitMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-struct TileArtifact: Identifiable {
-    let id: Int // 1...10
+// MARK: - Mosaic configuration (cube size, layout, tile size)
+struct MosaicConfig: Equatable {
+    var cubeSize: Int = 3          // stickers along one edge of a cube (2 = 2x2, 3 = 3x3, ...)
+    var cubesWide: Int = 10        // cubes across the whole mosaic
+    var cubesTall: Int = 10        // cubes down the whole mosaic
+    var tileCubesWide: Int = 5     // cubes across in one exported tile
+    var tileCubesTall: Int = 2     // cubes down in one exported tile
+
+    var gridCols: Int { cubeSize * cubesWide }
+    var gridRows: Int { cubeSize * cubesTall }
+    var totalCubes: Int { cubesWide * cubesTall }
+
+    var tileCols: Int { min(tileCubesWide, cubesWide) * cubeSize }
+    var tileRows: Int { min(tileCubesTall, cubesTall) * cubeSize }
+    var tileCount: Int {
+        let across = (gridCols + tileCols - 1) / tileCols
+        let down = (gridRows + tileRows - 1) / tileRows
+        return across * down
+    }
+}
+
+struct TileSpec: Identifiable {
+    let id: Int            // 1...N, left to right, top to bottom
     let title: String
     let filename: String
-    let image: UIImage
+    let rowStart: Int
+    let rowCount: Int
+    let colStart: Int
+    let colCount: Int
 }
 
 // MARK: - 2. Image Processing & Grid Rendering Engine
@@ -358,10 +382,8 @@ final class MosaicEngine {
         return cells
     }
 
-    /// Crops the sprite to its bounding box, scales it to fit 30x30 (nearest cell), centres it on white.
-    private static func fitSpriteGrid(_ cells: [[RubiksColor]]) -> [[RubiksColor]] {
-        var out = Array(repeating: Array(repeating: RubiksColor.white, count: 30), count: 30)
-
+    /// Bounding box (in cells) of everything that is not white.
+    private static func spriteBounds(_ cells: [[RubiksColor]]) -> (minR: Int, maxR: Int, minC: Int, maxC: Int)? {
         var minR = Int.max, maxR = -1, minC = Int.max, maxC = -1
         for (r, row) in cells.enumerated() {
             for (c, color) in row.enumerated() where color != .white {
@@ -369,30 +391,49 @@ final class MosaicEngine {
                 minC = min(minC, c); maxC = max(maxC, c)
             }
         }
-        guard maxR >= minR, maxC >= minC else { return out }
+        guard maxR >= minR, maxC >= minC else { return nil }
+        return (minR, maxR, minC, maxC)
+    }
 
-        let srcH = maxR - minR + 1
-        let srcW = maxC - minC + 1
-        let scale = min(30.0 / Double(srcW), 30.0 / Double(srcH))
-        let tw = max(1, min(30, Int((Double(srcW) * scale).rounded())))
-        let th = max(1, min(30, Int((Double(srcH) * scale).rounded())))
-        let padX = (30 - tw) / 2
-        let padY = (30 - th) / 2
+    /// Crops the sprite to its bounding box, scales it to fit cols x rows (nearest cell), centres it on white.
+    private static func fitSpriteGrid(_ cells: [[RubiksColor]], cols: Int, rows: Int) -> [[RubiksColor]] {
+        var out = Array(repeating: Array(repeating: RubiksColor.white, count: cols), count: rows)
+        guard let b = spriteBounds(cells) else { return out }
+
+        let srcH = b.maxR - b.minR + 1
+        let srcW = b.maxC - b.minC + 1
+        let scale = min(Double(cols) / Double(srcW), Double(rows) / Double(srcH))
+        let tw = max(1, min(cols, Int((Double(srcW) * scale).rounded())))
+        let th = max(1, min(rows, Int((Double(srcH) * scale).rounded())))
+        let padX = (cols - tw) / 2
+        let padY = (rows - th) / 2
 
         for r in 0..<th {
             for c in 0..<tw {
                 let sr = min(srcH - 1, Int((Double(r) + 0.5) * Double(srcH) / Double(th)))
                 let sc = min(srcW - 1, Int((Double(c) + 0.5) * Double(srcW) / Double(tw)))
-                out[padY + r][padX + c] = cells[minR + sr][minC + sc]
+                out[padY + r][padX + c] = cells[b.minR + sr][b.minC + sc]
             }
         }
         return out
     }
 
-    private static func cleanIsolatedSpecks(_ grid: inout [[RubiksColor]]) {
+    /// Width / height of the subject in the picture. Used to suggest a layout shape.
+    static func subjectAspect(of source: UIImage) -> Double {
+        let normalized = normalizeOrientation(source)
+        guard let cg = normalized.cgImage else { return 1.0 }
+
+        if let cells = readPatternGrid(from: cg), let b = spriteBounds(cells) {
+            return Double(b.maxC - b.minC + 1) / Double(b.maxR - b.minR + 1)
+        }
+        let box = subjectCropRect(in: cg)
+        return Double(box.width / max(1, box.height))
+    }
+
+    private static func cleanIsolatedSpecks(_ grid: inout [[RubiksColor]], cols: Int, rows: Int) {
         let original = grid
-        for r in 0..<30 {
-            for c in 0..<30 {
+        for r in 0..<rows {
+            for c in 0..<cols {
                 let current = original[r][c]
                 if current == .white { continue }
                 var sameNeighbors = 0
@@ -401,7 +442,7 @@ final class MosaicEngine {
                         if dr == 0 && dc == 0 { continue }
                         let nr = r + dr
                         let nc = c + dc
-                        if nr >= 0 && nr < 30 && nc >= 0 && nc < 30 && original[nr][nc] == current {
+                        if nr >= 0 && nr < rows && nc >= 0 && nc < cols && original[nr][nc] == current {
                             sameNeighbors += 1
                         }
                     }
@@ -413,51 +454,65 @@ final class MosaicEngine {
         }
     }
 
-    static func build30x30Grid(from source: UIImage, fitMode: FitMode, useDithering: Bool) -> [[RubiksColor]] {
+    static func buildGrid(
+        from source: UIImage,
+        fitMode: FitMode,
+        useDithering: Bool,
+        cols: Int,
+        rows: Int
+    ) -> [[RubiksColor]] {
+        let blank = Array(repeating: Array(repeating: RubiksColor.white, count: cols), count: rows)
         let normalized = normalizeOrientation(source)
-        guard let cgImage = normalized.cgImage else {
-            return Array(repeating: Array(repeating: .white, count: 30), count: 30)
-        }
+        guard let cgImage = normalized.cgImage else { return blank }
 
         // Direct import: read each pattern cell from the full-resolution image (no shrinking).
         // If no grid is detected, fall through to the Fit + Pad path below.
         if fitMode == .gridImport, let cells = readPatternGrid(from: cgImage) {
-            return fitSpriteGrid(cells)
+            return fitSpriteGrid(cells, cols: cols, rows: rows)
         }
 
         let srcW = cgImage.width
         let srcH = cgImage.height
 
-        var rgba = [UInt8](repeating: 255, count: 30 * 30 * 4)
+        var rgba = [UInt8](repeating: 255, count: cols * rows * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
 
         rgba.withUnsafeMutableBytes { ptr in
             guard let base = ptr.baseAddress,
                   let ctx = CGContext(
                     data: base,
-                    width: 30,
-                    height: 30,
+                    width: cols,
+                    height: rows,
                     bitsPerComponent: 8,
-                    bytesPerRow: 30 * 4,
+                    bytesPerRow: cols * 4,
                     space: colorSpace,
                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
                   ) else { return }
 
             ctx.setFillColor(UIColor.white.cgColor)
-            ctx.fill(CGRect(x: 0, y: 0, width: 30, height: 30))
+            ctx.fill(CGRect(x: 0, y: 0, width: cols, height: rows))
             ctx.interpolationQuality = .none
 
             switch fitMode {
             case .centerCropSquare:
-                let side = min(srcW, srcH)
+                // Crop the photo to the grid's own proportions, then fill the whole grid
+                let targetAspect = Double(cols) / Double(rows)
+                let srcAspect = Double(srcW) / Double(srcH)
+                var cw = srcW
+                var ch = srcH
+                if srcAspect > targetAspect {
+                    cw = max(1, Int((Double(srcH) * targetAspect).rounded()))
+                } else {
+                    ch = max(1, Int((Double(srcW) / targetAspect).rounded()))
+                }
                 let cropRect = CGRect(
-                    x: (srcW - side) / 2,
-                    y: (srcH - side) / 2,
-                    width: side,
-                    height: side
+                    x: (srcW - cw) / 2,
+                    y: (srcH - ch) / 2,
+                    width: cw,
+                    height: ch
                 )
                 if let cropped = cgImage.cropping(to: cropRect) {
-                    ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: 30, height: 30))
+                    ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: cols, height: rows))
                 }
 
             case .fitHeightPadWhite, .gridImport:
@@ -466,20 +521,23 @@ final class MosaicEngine {
                 let bw = max(1.0, box.width)
                 let bh = max(1.0, box.height)
 
-                // Scale to fit inside 30x30 without distortion (works for wide or tall subjects)
-                let scale = min(30.0 / bw, 30.0 / bh)
-                let targetW = max(1, min(30, Int((bw * scale).rounded())))
-                let targetH = max(1, min(30, Int((bh * scale).rounded())))
-                let padX = (30 - targetW) / 2
-                let padY = (30 - targetH) / 2
+                // Scale to fit inside the grid without distortion (works for wide or tall subjects)
+                let scale = min(Double(cols) / Double(bw), Double(rows) / Double(bh))
+                let targetW = max(1, min(cols, Int((Double(bw) * scale).rounded())))
+                let targetH = max(1, min(rows, Int((Double(bh) * scale).rounded())))
+                let padX = (cols - targetW) / 2
+                let padY = (rows - targetH) / 2
                 ctx.draw(cropped, in: CGRect(x: padX, y: padY, width: targetW, height: targetH))
             }
         }
 
-        var buf = Array(repeating: Array(repeating: (r: 255.0, g: 255.0, b: 255.0), count: 30), count: 30)
-        for r in 0..<30 {
-            for c in 0..<30 {
-                let offset = (r * 30 + c) * 4
+        var buf = Array(
+            repeating: Array(repeating: (r: 255.0, g: 255.0, b: 255.0), count: cols),
+            count: rows
+        )
+        for r in 0..<rows {
+            for c in 0..<cols {
+                let offset = (r * cols + c) * 4
                 buf[r][c] = (
                     r: Double(rgba[offset]),
                     g: Double(rgba[offset + 1]),
@@ -488,10 +546,10 @@ final class MosaicEngine {
             }
         }
 
-        var grid = Array(repeating: Array(repeating: RubiksColor.white, count: 30), count: 30)
+        var grid = blank
 
-        for r in 0..<30 {
-            for c in 0..<30 {
+        for r in 0..<rows {
+            for c in 0..<cols {
                 let oldR = min(255.0, max(0.0, buf[r][c].r))
                 let oldG = min(255.0, max(0.0, buf[r][c].g))
                 let oldB = min(255.0, max(0.0, buf[r][c].b))
@@ -506,7 +564,7 @@ final class MosaicEngine {
                     let errB = (oldB - chosenRGB.b) * 0.55
 
                     func addErr(_ rr: Int, _ cc: Int, _ w: Double) {
-                        guard rr >= 0, rr < 30, cc >= 0, cc < 30 else { return }
+                        guard rr >= 0, rr < rows, cc >= 0, cc < cols else { return }
                         buf[rr][cc].r += errR * w
                         buf[rr][cc].g += errG * w
                         buf[rr][cc].b += errB * w
@@ -520,10 +578,44 @@ final class MosaicEngine {
         }
 
         if !useDithering {
-            cleanIsolatedSpecks(&grid)
+            cleanIsolatedSpecks(&grid, cols: cols, rows: rows)
         }
 
         return grid
+    }
+
+    // MARK: Layout suggestions
+
+    /// Suggests cubesWide x cubesTall layouts that fit within `totalCubes`,
+    /// favouring shapes close to the picture's aspect ratio and few unused cubes.
+    static func suggestLayouts(totalCubes: Int, aspect: Double) -> [(w: Int, h: Int)] {
+        guard totalCubes >= 1 else { return [] }
+        let target = log(max(0.05, min(20.0, aspect)))
+
+        var scored: [(w: Int, h: Int, score: Double)] = []
+        for h in 1...min(totalCubes, 100) {
+            let w = min(100, totalCubes / h)
+            guard w >= 1 else { continue }
+            let used = w * h
+            let waste = Double(totalCubes - used) / Double(totalCubes)
+            let err = abs(log(Double(w) / Double(h)) - target)
+            scored.append((w: w, h: h, score: err + 1.5 * waste))
+        }
+        scored.sort { $0.score < $1.score }
+        return scored.prefix(4).map { (w: $0.w, h: $0.h) }
+    }
+
+    // MARK: Rendering
+
+    /// Picks a cell size so the full-grid image never gets enormous.
+    static func fullCellSize(cols: Int, rows: Int) -> CGFloat {
+        let maxDim: CGFloat = 2400
+        let longest = CGFloat(max(cols, rows))
+        return min(28, max(4, (maxDim - 68) / longest))
+    }
+
+    static func gridTitle(_ config: MosaicConfig) -> String {
+        "\(config.gridCols)×\(config.gridRows) Cube Mosaic  (\(config.cubesWide)×\(config.cubesTall) cubes of \(config.cubeSize)×\(config.cubeSize))"
     }
 
     static func renderGridImage(
@@ -533,6 +625,7 @@ final class MosaicEngine {
         colStart: Int,
         colCount: Int,
         title: String,
+        cubeSize: Int,
         cellSize: CGFloat = 40
     ) -> UIImage {
         let margin: CGFloat = 34
@@ -541,27 +634,39 @@ final class MosaicEngine {
         let gridH = CGFloat(rowCount) * cellSize
         let canvasSize = CGSize(width: margin * 2 + gridW, height: headerH + margin + gridH + margin)
 
-        let renderer = UIGraphicsImageRenderer(size: canvasSize)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(canvasSize.width, canvasSize.height) > 1200 ? 1 : 2
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: canvasSize, format: format)
+
         return renderer.image { context in
             let cg = context.cgContext
 
             UIColor(red: 248/255, green: 249/255, blue: 250/255, alpha: 1).setFill()
             cg.fill(CGRect(origin: .zero, size: canvasSize))
 
+            let titleStyle = NSMutableParagraphStyle()
+            titleStyle.lineBreakMode = .byTruncatingTail
             let titleAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.boldSystemFont(ofSize: 20),
-                .foregroundColor: UIColor(white: 0.12, alpha: 1)
+                .foregroundColor: UIColor(white: 0.12, alpha: 1),
+                .paragraphStyle: titleStyle
             ]
-            (title as NSString).draw(at: CGPoint(x: margin, y: 12), withAttributes: titleAttrs)
+            (title as NSString).draw(
+                in: CGRect(x: margin, y: 12, width: canvasSize.width - margin * 2, height: 28),
+                withAttributes: titleAttrs
+            )
 
+            // Small cells can't fit a label each, so label only at cube boundaries
+            let labelStep = cellSize >= 20 ? 1 : max(1, cubeSize)
             let coordAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.boldSystemFont(ofSize: 12),
+                .font: UIFont.boldSystemFont(ofSize: min(12, max(7, cellSize * 0.45))),
                 .foregroundColor: UIColor(white: 0.35, alpha: 1)
             ]
 
             let gridTop = headerH + margin
 
-            for c in 0..<colCount {
+            for c in 0..<colCount where (colStart + c + 1) % labelStep == 0 {
                 let lbl = "\(colStart + c + 1)" as NSString
                 let sz = lbl.size(withAttributes: coordAttrs)
                 let x = margin + CGFloat(c) * cellSize + (cellSize - sz.width) / 2
@@ -569,10 +674,12 @@ final class MosaicEngine {
             }
 
             for r in 0..<rowCount {
-                let lbl = "\(rowStart + r + 1)" as NSString
-                let sz = lbl.size(withAttributes: coordAttrs)
-                let y = gridTop + CGFloat(r) * cellSize + (cellSize - sz.height) / 2
-                lbl.draw(at: CGPoint(x: margin - sz.width - 8, y: y), withAttributes: coordAttrs)
+                if (rowStart + r + 1) % labelStep == 0 {
+                    let lbl = "\(rowStart + r + 1)" as NSString
+                    let sz = lbl.size(withAttributes: coordAttrs)
+                    let y = gridTop + CGFloat(r) * cellSize + (cellSize - sz.height) / 2
+                    lbl.draw(at: CGPoint(x: margin - sz.width - 8, y: y), withAttributes: coordAttrs)
+                }
 
                 for c in 0..<colCount {
                     let color = grid[rowStart + r][colStart + c].uiColor
@@ -586,20 +693,21 @@ final class MosaicEngine {
                     cg.fill(rect)
 
                     UIColor(white: 0.2, alpha: 1).setStroke()
-                    cg.setLineWidth(1.0)
+                    cg.setLineWidth(cellSize < 8 ? 0.5 : 1.0)
                     cg.stroke(rect)
                 }
             }
 
+            // Thick lines mark the edge of every cube (and the outer border)
             UIColor.black.setStroke()
-            cg.setLineWidth(3.0)
-            for c in stride(from: 0, through: colCount, by: 3) {
+            cg.setLineWidth(cellSize < 8 ? 1.5 : 3.0)
+            for c in 0...colCount where c == 0 || c == colCount || (colStart + c) % cubeSize == 0 {
                 let x = margin + CGFloat(c) * cellSize
                 cg.move(to: CGPoint(x: x, y: gridTop))
                 cg.addLine(to: CGPoint(x: x, y: gridTop + gridH))
                 cg.strokePath()
             }
-            for r in stride(from: 0, through: rowCount, by: 3) {
+            for r in 0...rowCount where r == 0 || r == rowCount || (rowStart + r) % cubeSize == 0 {
                 let y = gridTop + CGFloat(r) * cellSize
                 cg.move(to: CGPoint(x: margin, y: y))
                 cg.addLine(to: CGPoint(x: margin + gridW, y: y))
@@ -608,31 +716,102 @@ final class MosaicEngine {
         }
     }
 
-    static func generate10Tiles(from grid: [[RubiksColor]]) -> [TileArtifact] {
-        var tiles: [TileArtifact] = []
+    // MARK: Tiles
+
+    /// Describes every tile (left to right, top to bottom). Edge tiles are smaller when the grid
+    /// does not divide evenly, so every cube is still covered.
+    static func makeTileSpecs(config: MosaicConfig) -> [TileSpec] {
+        let cols = config.gridCols
+        let rows = config.gridRows
+        let tc = config.tileCols
+        let tr = config.tileRows
+
+        var specs: [TileSpec] = []
         var num = 1
-        for tr in 0..<5 {
-            for tc in 0..<2 {
-                let rStart = tr * 6
-                let cStart = tc * 15
-                let title = String(format: "Tile #%02d  |  Rows %d-%d, Cols %d-%d  (15x6)",
-                                   num, rStart + 1, rStart + 6, cStart + 1, cStart + 15)
-                let filename = String(format: "tile_%02d_R%d-%d_C%d-%d.png",
-                                      num, rStart + 1, rStart + 6, cStart + 1, cStart + 15)
-                let img = renderGridImage(
-                    grid: grid,
-                    rowStart: rStart,
-                    rowCount: 6,
-                    colStart: cStart,
-                    colCount: 15,
-                    title: title,
-                    cellSize: 40
+        var rStart = 0
+        while rStart < rows {
+            let rc = min(tr, rows - rStart)
+            var cStart = 0
+            while cStart < cols {
+                let cc = min(tc, cols - cStart)
+                let title = String(
+                    format: "Tile #%02d  |  Rows %d-%d, Cols %d-%d  (%dx%d)",
+                    num, rStart + 1, rStart + rc, cStart + 1, cStart + cc, cc, rc
                 )
-                tiles.append(TileArtifact(id: num, title: title, filename: filename, image: img))
+                let filename = String(
+                    format: "tile_%02d_R%d-%d_C%d-%d.png",
+                    num, rStart + 1, rStart + rc, cStart + 1, cStart + cc
+                )
+                specs.append(TileSpec(
+                    id: num,
+                    title: title,
+                    filename: filename,
+                    rowStart: rStart,
+                    rowCount: rc,
+                    colStart: cStart,
+                    colCount: cc
+                ))
                 num += 1
+                cStart += cc
+            }
+            rStart += rc
+        }
+        return specs
+    }
+
+    static func renderTile(grid: [[RubiksColor]], spec: TileSpec, cubeSize: Int) -> UIImage {
+        renderGridImage(
+            grid: grid,
+            rowStart: spec.rowStart,
+            rowCount: spec.rowCount,
+            colStart: spec.colStart,
+            colCount: spec.colCount,
+            title: spec.title,
+            cubeSize: cubeSize,
+            cellSize: 40
+        )
+    }
+
+    /// Writes the full grid and every tile as PNGs, one at a time so memory stays low.
+    static func exportFiles(grid: [[RubiksColor]], config: MosaicConfig, tiles: [TileSpec]) -> [URL] {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("RubiksMosaicExport", isDirectory: true)
+        try? fm.removeItem(at: tmp)
+        try? fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+
+        var urls: [URL] = []
+        let cols = config.gridCols
+        let rows = config.gridRows
+
+        autoreleasepool {
+            let full = renderGridImage(
+                grid: grid,
+                rowStart: 0,
+                rowCount: rows,
+                colStart: 0,
+                colCount: cols,
+                title: gridTitle(config),
+                cubeSize: config.cubeSize,
+                cellSize: fullCellSize(cols: cols, rows: rows)
+            )
+            if let data = full.pngData() {
+                let u = tmp.appendingPathComponent(String(format: "00_full_%dx%d_grid.png", cols, rows))
+                try? data.write(to: u)
+                urls.append(u)
             }
         }
-        return tiles
+
+        for spec in tiles {
+            autoreleasepool {
+                let img = renderTile(grid: grid, spec: spec, cubeSize: config.cubeSize)
+                if let data = img.pngData() {
+                    let u = tmp.appendingPathComponent(spec.filename)
+                    try? data.write(to: u)
+                    urls.append(u)
+                }
+            }
+        }
+        return urls
     }
 
     private static func normalizeOrientation(_ image: UIImage) -> UIImage {
@@ -646,147 +825,307 @@ final class MosaicEngine {
 }
 
 // MARK: - 3. SwiftUI User Interface
+
+/// Number field with a numeric keypad and a stepper; clamps to `range`.
+struct NumberField: View {
+    let title: String
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .font(.subheadline)
+            Spacer()
+            TextField("", value: $value, format: .number)
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.trailing)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 70)
+            Stepper("", value: $value, in: range)
+                .labelsHidden()
+        }
+        .onChange(of: value) { _, newValue in
+            let clamped = min(max(newValue, range.lowerBound), range.upperBound)
+            if clamped != newValue { value = clamped }
+        }
+    }
+}
+
+/// One tile preview. The image is drawn only when the card scrolls into view.
+struct TileCardView: View {
+    let tile: TileSpec
+    let grid: [[RubiksColor]]
+    let cubeSize: Int
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .cornerRadius(8)
+                    .shadow(radius: 1)
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, minHeight: 120)
+            }
+        }
+        .task {
+            image = MosaicEngine.renderTile(grid: grid, spec: tile, cubeSize: cubeSize)
+        }
+    }
+}
+
 struct ContentView: View {
     @State private var selectedItem: PhotosPickerItem?
     @State private var sourceImage: UIImage?
     @State private var fitMode: FitMode = .gridImport
     @State private var useDithering: Bool = false
 
+    @State private var config = MosaicConfig()
+    @State private var ownedCubes: Int?
+    @State private var subjectAspect: Double = 1.0
+
+    @State private var currentGrid: [[RubiksColor]] = []
     @State private var fullGridImage: UIImage?
-    @State private var tiles: [TileArtifact] = []
+    @State private var tiles: [TileSpec] = []
+    @State private var gridVersion = 0
+
     @State private var exportURLs: [URL] = []
     @State private var showShareSheet = false
+    @State private var isExporting = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    VStack(spacing: 12) {
-                        PhotosPicker(selection: $selectedItem, matching: .images) {
-                            Label(sourceImage == nil ? "Select Image" : "Change Image", systemImage: "photo.on.rectangle")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(Color.blue)
-                                .foregroundColor(.white)
-                                .cornerRadius(10)
-                        }
-
-                        Picker("Sizing Mode", selection: $fitMode) {
-                            ForEach(FitMode.allCases) { mode in
-                                Text(mode.rawValue).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-
-                        Toggle("Enable Dithering (Best for Photos)", isOn: $useDithering)
-                            .font(.subheadline)
-                    }
-                    .padding()
-                    .background(Color(.secondarySystemBackground))
-                    .cornerRadius(12)
+                    inputCard
+                    layoutCard
 
                     if let fullGridImage {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text("Full 30×30 Master Grid")
-                                    .font(.headline)
-                                Spacer()
-                                Button {
-                                    prepareFilesAndShare()
-                                } label: {
-                                    Label("Export All 10 Tiles", systemImage: "square.and.arrow.up")
-                                        .font(.subheadline.bold())
-                                }
-                                .buttonStyle(.borderedProminent)
-                            }
-
-                            Image(uiImage: fullGridImage)
-                                .resizable()
-                                .scaledToFit()
-                                .cornerRadius(8)
-                                .shadow(radius: 2)
-                        }
-                        .padding()
-                        .background(Color(.secondarySystemBackground))
-                        .cornerRadius(12)
+                        masterGridCard(fullGridImage)
                     }
 
                     if !tiles.isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("10 Sub-Images (15×6 Each)")
-                                .font(.headline)
-
-                            ForEach(tiles) { tile in
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Image(uiImage: tile.image)
-                                        .resizable()
-                                        .scaledToFit()
-                                        .cornerRadius(8)
-                                        .shadow(radius: 1)
-                                }
-                            }
-                        }
-                        .padding()
-                        .background(Color(.secondarySystemBackground))
-                        .cornerRadius(12)
+                        tilesCard
                     }
                 }
                 .padding()
             }
-            .navigationTitle("30×30 Cube Mosaic")
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("Cube Mosaic")
             .onChange(of: selectedItem) { _, newItem in
                 Task {
                     if let data = try? await newItem?.loadTransferable(type: Data.self),
                        let uiImg = UIImage(data: data) {
                         sourceImage = uiImg
+                        subjectAspect = MosaicEngine.subjectAspect(of: uiImg)
                         regenerate()
                     }
                 }
             }
             .onChange(of: fitMode) { _, _ in regenerate() }
             .onChange(of: useDithering) { _, _ in regenerate() }
+            .onChange(of: config) { _, _ in regenerate() }
             .sheet(isPresented: $showShareSheet) {
                 ShareSheet(items: exportURLs)
             }
         }
     }
 
+    // MARK: Cards
+
+    private var inputCard: some View {
+        VStack(spacing: 12) {
+            PhotosPicker(selection: $selectedItem, matching: .images) {
+                Label(sourceImage == nil ? "Select Image" : "Change Image", systemImage: "photo.on.rectangle")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(Color.blue)
+                    .foregroundColor(.white)
+                    .cornerRadius(10)
+            }
+
+            Picker("Sizing Mode", selection: $fitMode) {
+                ForEach(FitMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Toggle("Enable Dithering (Best for Photos)", isOn: $useDithering)
+                .font(.subheadline)
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(12)
+    }
+
+    private var layoutCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Cubes & Layout")
+                .font(.headline)
+
+            NumberField(title: "Cube size (\(config.cubeSize)×\(config.cubeSize))", value: $config.cubeSize, range: 2...7)
+            NumberField(title: "Cubes wide", value: $config.cubesWide, range: 1...100)
+            NumberField(title: "Cubes tall", value: $config.cubesTall, range: 1...100)
+
+            Divider()
+
+            HStack {
+                Text("Cubes I own")
+                    .font(.subheadline)
+                Spacer()
+                TextField("optional", value: $ownedCubes, format: .number)
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 110)
+            }
+
+            if let owned = ownedCubes, owned >= 1 {
+                let layouts = MosaicEngine.suggestLayouts(totalCubes: owned, aspect: subjectAspect)
+                Text(sourceImage == nil ? "Suggested layouts" : "Suggested layouts for this picture")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(layouts.enumerated()), id: \.offset) { _, layout in
+                            Button {
+                                config.cubesWide = layout.w
+                                config.cubesTall = layout.h
+                            } label: {
+                                VStack(spacing: 2) {
+                                    Text("\(layout.w)×\(layout.h)")
+                                        .font(.subheadline.bold())
+                                    Text("uses \(layout.w * layout.h)")
+                                        .font(.caption2)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            Text("Tile size (cubes per exported image)")
+                .font(.subheadline)
+            NumberField(title: "Tile cubes wide", value: $config.tileCubesWide, range: 1...100)
+            NumberField(title: "Tile cubes tall", value: $config.tileCubesTall, range: 1...100)
+
+            Text("\(config.gridCols)×\(config.gridRows) stickers · \(config.totalCubes) cubes · \(config.tileCount) tiles")
+                .font(.footnote)
+                .foregroundColor(.secondary)
+
+            Button("Reset to 3×3 cubes, 10×10 layout") {
+                config = MosaicConfig()
+            }
+            .font(.footnote)
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(12)
+    }
+
+    private func masterGridCard(_ image: UIImage) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Full \(config.gridCols)×\(config.gridRows) Master Grid")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    exportAll()
+                } label: {
+                    if isExporting {
+                        ProgressView()
+                    } else {
+                        Label("Export All \(tiles.count) Tiles", systemImage: "square.and.arrow.up")
+                            .font(.subheadline.bold())
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isExporting)
+            }
+
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .cornerRadius(8)
+                .shadow(radius: 2)
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(12)
+    }
+
+    private var tilesCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(tiles.count) Sub-Images (\(config.tileCols)×\(config.tileRows) each)")
+                .font(.headline)
+
+            LazyVStack(spacing: 12) {
+                ForEach(tiles) { tile in
+                    TileCardView(tile: tile, grid: currentGrid, cubeSize: config.cubeSize)
+                }
+            }
+            .id(gridVersion)
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(12)
+    }
+
+    // MARK: Actions
+
     private func regenerate() {
         guard let sourceImage else { return }
-        let grid = MosaicEngine.build30x30Grid(from: sourceImage, fitMode: fitMode, useDithering: useDithering)
+        let cols = config.gridCols
+        let rows = config.gridRows
+
+        let grid = MosaicEngine.buildGrid(
+            from: sourceImage,
+            fitMode: fitMode,
+            useDithering: useDithering,
+            cols: cols,
+            rows: rows
+        )
+        currentGrid = grid
         fullGridImage = MosaicEngine.renderGridImage(
             grid: grid,
             rowStart: 0,
-            rowCount: 30,
+            rowCount: rows,
             colStart: 0,
-            colCount: 30,
-            title: "Mario Height=30, Padded Width=30 (6 Rubik's Colors)",
-            cellSize: 28
+            colCount: cols,
+            title: MosaicEngine.gridTitle(config),
+            cubeSize: config.cubeSize,
+            cellSize: MosaicEngine.fullCellSize(cols: cols, rows: rows)
         )
-        tiles = MosaicEngine.generate10Tiles(from: grid)
+        tiles = MosaicEngine.makeTileSpecs(config: config)
+        gridVersion += 1
     }
 
-    private func prepareFilesAndShare() {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("RubiksMosaicExport", isDirectory: true)
-        try? FileManager.default.removeItem(at: tmp)
-        try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+    private func exportAll() {
+        guard !isExporting, !currentGrid.isEmpty else { return }
+        isExporting = true
+        let grid = currentGrid
+        let cfg = config
+        let specs = tiles
 
-        var urls: [URL] = []
-        if let full = fullGridImage, let data = full.pngData() {
-            let u = tmp.appendingPathComponent("00_full_30x30_grid.png")
-            try? data.write(to: u)
-            urls.append(u)
+        Task {
+            let urls = await Task.detached(priority: .userInitiated) {
+                MosaicEngine.exportFiles(grid: grid, config: cfg, tiles: specs)
+            }.value
+            exportURLs = urls
+            isExporting = false
+            showShareSheet = true
         }
-        for tile in tiles {
-            if let data = tile.image.pngData() {
-                let u = tmp.appendingPathComponent(tile.filename)
-                try? data.write(to: u)
-                urls.append(u)
-            }
-        }
-        exportURLs = urls
-        showShareSheet = true
     }
 }
 

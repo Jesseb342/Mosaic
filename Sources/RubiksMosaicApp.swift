@@ -50,13 +50,11 @@ struct TileArtifact: Identifiable {
 // MARK: - 2. Image Processing & Grid Rendering Engine
 final class MosaicEngine {
 
-    /// Maps an RGB pixel to one of the 6 standard Rubik's cube colors,
-    /// tuned to match crisp sprite/chart conversion (outlines/overalls -> Blue, reds -> Red, skin/shoes -> Orange).
     static func classifyRubiksColor(r: Double, g: Double, b: Double) -> RubiksColor {
         let lum = 0.299 * r + 0.587 * g + 0.114 * b
 
         // Pure / near-white background & highlights
-        if lum > 242 && abs(r - g) < 14 && abs(g - b) < 14 {
+        if lum > 240 && abs(r - g) < 16 && abs(g - b) < 16 {
             return .white
         }
 
@@ -75,17 +73,16 @@ final class MosaicEngine {
             return .green
         }
 
-        // Dark outlines, eyes, hair, mustache -> Blue (matching reference mosaic)
+        // Dark outlines, eyes, hair, mustache -> Blue
         if lum < 75 {
             return .blue
         }
 
-        // Warm peach / tan / brown -> Orange (matching reference mosaic)
+        // Warm peach / tan / brown -> Orange
         if r >= g && r > 120 {
             return .orange
         }
 
-        // Fallback to nearest Euclidean Rubik's color
         var best = RubiksColor.white
         var bestDist = Double.greatestFiniteMagnitude
         for candidate in RubiksColor.allCases {
@@ -102,7 +99,104 @@ final class MosaicEngine {
         return best
     }
 
-    /// Removes isolated single-pixel noise specks so grid lines/borders don't create stray pixels
+    /// Crops outer chart margins/axis labels and finds the tight bounding box of the main subject
+    private static func subjectCropRect(in cgImage: CGImage) -> CGRect {
+        let w = cgImage.width
+        let h = cgImage.height
+        let sampleW = 90
+        let sampleH = 90
+
+        var rgba = [UInt8](repeating: 255, count: sampleW * sampleH * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        rgba.withUnsafeMutableBytes { ptr in
+            guard let base = ptr.baseAddress,
+                  let ctx = CGContext(
+                    data: base,
+                    width: sampleW,
+                    height: sampleH,
+                    bitsPerComponent: 8,
+                    bytesPerRow: sampleW * 4,
+                    space: cs,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else { return }
+            ctx.setFillColor(UIColor.white.cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
+            ctx.interpolationQuality = .none
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
+        }
+
+        // Ignore outer 10% border where chart headers, footers, or axis numbers sit
+        let minSX = sampleW / 10
+        let maxSX = sampleW - sampleW / 10
+        let minSY = sampleH / 10
+        let maxSY = sampleH - sampleH / 10
+
+        var fg = Array(repeating: Array(repeating: false, count: sampleW), count: sampleH)
+        for y in minSY..<maxSY {
+            for x in minSX..<maxSX {
+                let idx = (y * sampleW + x) * 4
+                let r = Double(rgba[idx])
+                let g = Double(rgba[idx + 1])
+                let b = Double(rgba[idx + 2])
+                let lum = 0.299 * r + 0.587 * g + 0.114 * b
+                let isWhite = lum > 238 && abs(r - g) < 18 && abs(g - b) < 18
+                if !isWhite {
+                    fg[y][x] = true
+                }
+            }
+        }
+
+        // Keep only the largest connected foreground component (the sprite)
+        var visited = Array(repeating: Array(repeating: false, count: sampleW), count: sampleH)
+        var bestComponent: [(Int, Int)] = []
+        let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+
+        for y in minSY..<maxSY {
+            for x in minSX..<maxSX {
+                if fg[y][x] && !visited[y][x] {
+                    var comp: [(Int, Int)] = []
+                    var queue: [(Int, Int)] = [(x, y)]
+                    visited[y][x] = true
+                    var qIdx = 0
+                    while qIdx < queue.count {
+                        let (cx, cy) = queue[qIdx]
+                        qIdx += 1
+                        comp.append((cx, cy))
+                        for (dx, dy) in dirs {
+                            let nx = cx + dx
+                            let ny = cy + dy
+                            if nx >= minSX && nx < maxSX && ny >= minSY && ny < maxSY &&
+                               fg[ny][nx] && !visited[ny][nx] {
+                                visited[ny][nx] = true
+                                queue.append((nx, ny))
+                            }
+                        }
+                    }
+                    if comp.count > bestComponent.count {
+                        bestComponent = comp
+                    }
+                }
+            }
+        }
+
+        guard !bestComponent.isEmpty else {
+            return CGRect(x: 0, y: 0, width: w, height: h)
+        }
+
+        let xs = bestComponent.map { $0.0 }
+        let ys = bestComponent.map { $0.1 }
+        let sx0 = max(0, (xs.min() ?? minSX) - 1)
+        let sx1 = min(sampleW, (xs.max() ?? maxSX) + 2)
+        let sy0 = max(0, (ys.min() ?? minSY) - 1)
+        let sy1 = min(sampleH, (ys.max() ?? maxSY) + 2)
+
+        let rx = CGFloat(sx0) / CGFloat(sampleW) * CGFloat(w)
+        let ry = CGFloat(sy0) / CGFloat(sampleH) * CGFloat(h)
+        let rw = max(1, CGFloat(sx1 - sx0) / CGFloat(sampleW) * CGFloat(w))
+        let rh = max(1, CGFloat(sy1 - sy0) / CGFloat(sampleH) * CGFloat(h))
+        return CGRect(x: rx, y: ry, width: rw, height: rh)
+    }
+
     private static func cleanIsolatedSpecks(_ grid: inout [[RubiksColor]]) {
         let original = grid
         for r in 0..<30 {
@@ -110,28 +204,23 @@ final class MosaicEngine {
                 let current = original[r][c]
                 if current == .white { continue }
                 var sameNeighbors = 0
-                var totalNeighbors = 0
                 for dr in -1...1 {
                     for dc in -1...1 {
                         if dr == 0 && dc == 0 { continue }
                         let nr = r + dr
                         let nc = c + dc
-                        if nr >= 0 && nr < 30 && nc >= 0 && nc < 30 {
-                            totalNeighbors += 1
-                            if original[nr][nc] == current {
-                                sameNeighbors += 1
-                            }
+                        if nr >= 0 && nr < 30 && nc >= 0 && nc < 30 && original[nr][nc] == current {
+                            sameNeighbors += 1
                         }
                     }
                 }
-                if totalNeighbors > 0 && sameNeighbors == 0 {
+                if sameNeighbors == 0 {
                     grid[r][c] = .white
                 }
             }
         }
     }
 
-    /// Converts any UIImage into a 30x30 matrix of RubiksColor
     static func build30x30Grid(from source: UIImage, fitMode: FitMode, useDithering: Bool) -> [[RubiksColor]] {
         let normalized = normalizeOrientation(source)
         guard let cgImage = normalized.cgImage else {
@@ -141,7 +230,6 @@ final class MosaicEngine {
         let srcW = cgImage.width
         let srcH = cgImage.height
 
-        // Sample into a 30x30 RGBA buffer initialized to pure white
         var rgba = [UInt8](repeating: 255, count: 30 * 30 * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
 
@@ -159,7 +247,7 @@ final class MosaicEngine {
 
             ctx.setFillColor(UIColor.white.cgColor)
             ctx.fill(CGRect(x: 0, y: 0, width: 30, height: 30))
-            ctx.interpolationQuality = useDithering ? .medium : .none
+            ctx.interpolationQuality = .none
 
             switch fitMode {
             case .centerCropSquare:
@@ -175,17 +263,22 @@ final class MosaicEngine {
                 }
 
             case .fitHeightPadWhite:
-                // Scale height to 30 while preserving aspect ratio, and pad width with white columns
-                let aspect = Double(srcW) / Double(srcH)
-                var targetW = max(1, Int(round(30.0 * aspect)))
+                let box = subjectCropRect(in: cgImage)
+                let cropped = cgImage.cropping(to: box) ?? cgImage
+                let bw = max(1.0, box.width)
+                let bh = max(1.0, box.height)
+                let aspect = bw / bh
+
+                // Scale height to 30 and pad width with white columns
+                var targetW = max(1, min(30, Int(round(30.0 * aspect))))
                 var targetH = 30
                 if targetW > 30 {
                     targetW = 30
-                    targetH = max(1, Int(round(30.0 / aspect)))
+                    targetH = max(1, min(30, Int(round(30.0 / aspect))))
                 }
                 let padX = (30 - targetW) / 2
                 let padY = (30 - targetH) / 2
-                ctx.draw(cgImage, in: CGRect(x: padX, y: padY, width: targetW, height: targetH))
+                ctx.draw(cropped, in: CGRect(x: padX, y: padY, width: targetW, height: targetH))
             }
         }
 
@@ -239,7 +332,6 @@ final class MosaicEngine {
         return grid
     }
 
-    /// Renders a sub-grid (either full 30x30 or a 15x6 tile) with coordinates, thin cell lines, and bold 3x3 cube borders
     static func renderGridImage(
         grid: [[RubiksColor]],
         rowStart: Int,
@@ -322,7 +414,6 @@ final class MosaicEngine {
         }
     }
 
-    /// Generates all 10 numbered 15x6 sub-images (left-to-right, top-to-bottom)
     static func generate10Tiles(from grid: [[RubiksColor]]) -> [TileArtifact] {
         var tiles: [TileArtifact] = []
         var num = 1

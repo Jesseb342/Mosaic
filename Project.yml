@@ -1,0 +1,19 @@
+name: RubiksMosaic
+options:
+  bundleIdPrefix: com.nicky
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  RubiksMosaic:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nicky.rubiksmosaic
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: true
+        INFOPLIST_KEY_UILaunchScreen_Generation: true
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Select photos to convert into a 30x30 Rubik's cube mosaic."
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Save generated 15x6 mosaic tile images to your photo library."
+        CODE_SIGNING_ALLOWED: NO

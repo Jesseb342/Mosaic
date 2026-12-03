@@ -35,7 +35,7 @@ enum RubiksColor: Int, CaseIterable {
 }
 
 enum FitMode: String, CaseIterable, Identifiable {
-    case fitHeightPadWhite = "Fit Height 30 + White Pad"
+    case fitHeightPadWhite = "Fit Height 30 + Pad"
     case centerCropSquare  = "Center-Crop 30x30"
     var id: String { rawValue }
 }
@@ -50,7 +50,42 @@ struct TileArtifact: Identifiable {
 // MARK: - 2. Image Processing & Grid Rendering Engine
 final class MosaicEngine {
 
-    static func nearestRubiksColor(r: Double, g: Double, b: Double) -> RubiksColor {
+    /// Maps an RGB pixel to one of the 6 standard Rubik's cube colors,
+    /// tuned to match crisp sprite/chart conversion (outlines/overalls -> Blue, reds -> Red, skin/shoes -> Orange).
+    static func classifyRubiksColor(r: Double, g: Double, b: Double) -> RubiksColor {
+        let lum = 0.299 * r + 0.587 * g + 0.114 * b
+
+        // Pure / near-white background & highlights
+        if lum > 242 && abs(r - g) < 14 && abs(g - b) < 14 {
+            return .white
+        }
+
+        // Red hat, shirt, and red details
+        if r > 145 && g < 95 && b < 95 {
+            return .red
+        }
+
+        // Blue overalls / blue regions
+        if b > 105 && r < 90 {
+            return .blue
+        }
+
+        // Green regions / accents
+        if g > r + 25 && g > b + 15 {
+            return .green
+        }
+
+        // Dark outlines, eyes, hair, mustache -> Blue (matching reference mosaic)
+        if lum < 75 {
+            return .blue
+        }
+
+        // Warm peach / tan / brown -> Orange (matching reference mosaic)
+        if r >= g && r > 120 {
+            return .orange
+        }
+
+        // Fallback to nearest Euclidean Rubik's color
         var best = RubiksColor.white
         var bestDist = Double.greatestFiniteMagnitude
         for candidate in RubiksColor.allCases {
@@ -67,6 +102,35 @@ final class MosaicEngine {
         return best
     }
 
+    /// Removes isolated single-pixel noise specks so grid lines/borders don't create stray pixels
+    private static func cleanIsolatedSpecks(_ grid: inout [[RubiksColor]]) {
+        let original = grid
+        for r in 0..<30 {
+            for c in 0..<30 {
+                let current = original[r][c]
+                if current == .white { continue }
+                var sameNeighbors = 0
+                var totalNeighbors = 0
+                for dr in -1...1 {
+                    for dc in -1...1 {
+                        if dr == 0 && dc == 0 { continue }
+                        let nr = r + dr
+                        let nc = c + dc
+                        if nr >= 0 && nr < 30 && nc >= 0 && nc < 30 {
+                            totalNeighbors += 1
+                            if original[nr][nc] == current {
+                                sameNeighbors += 1
+                            }
+                        }
+                    }
+                }
+                if totalNeighbors > 0 && sameNeighbors == 0 {
+                    grid[r][c] = .white
+                }
+            }
+        }
+    }
+
     /// Converts any UIImage into a 30x30 matrix of RubiksColor
     static func build30x30Grid(from source: UIImage, fitMode: FitMode, useDithering: Bool) -> [[RubiksColor]] {
         let normalized = normalizeOrientation(source)
@@ -77,7 +141,7 @@ final class MosaicEngine {
         let srcW = cgImage.width
         let srcH = cgImage.height
 
-        // Prepare 30x30 RGBA buffer initialized to pure white (255,255,255,255)
+        // Sample into a 30x30 RGBA buffer initialized to pure white
         var rgba = [UInt8](repeating: 255, count: 30 * 30 * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
 
@@ -93,11 +157,8 @@ final class MosaicEngine {
                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
                   ) else { return }
 
-            // Fill background pure white
             ctx.setFillColor(UIColor.white.cgColor)
             ctx.fill(CGRect(x: 0, y: 0, width: 30, height: 30))
-
-            // Sharp pixel-art interpolation for crisp 8-bit edges
             ctx.interpolationQuality = useDithering ? .medium : .none
 
             switch fitMode {
@@ -114,7 +175,7 @@ final class MosaicEngine {
                 }
 
             case .fitHeightPadWhite:
-                // Scale height to 30, preserve aspect ratio, center horizontally with white padding
+                // Scale height to 30 while preserving aspect ratio, and pad width with white columns
                 let aspect = Double(srcW) / Double(srcH)
                 var targetW = max(1, Int(round(30.0 * aspect)))
                 var targetH = 30
@@ -128,7 +189,6 @@ final class MosaicEngine {
             }
         }
 
-        // Convert to floating-point RGB grid for color quantization
         var buf = Array(repeating: Array(repeating: (r: 255.0, g: 255.0, b: 255.0), count: 30), count: 30)
         for r in 0..<30 {
             for c in 0..<30 {
@@ -149,14 +209,14 @@ final class MosaicEngine {
                 let oldG = min(255.0, max(0.0, buf[r][c].g))
                 let oldB = min(255.0, max(0.0, buf[r][c].b))
 
-                let chosen = nearestRubiksColor(r: oldR, g: oldG, b: oldB)
+                let chosen = classifyRubiksColor(r: oldR, g: oldG, b: oldB)
                 grid[r][c] = chosen
 
                 if useDithering {
                     let chosenRGB = chosen.rgb
-                    let errR = (oldR - chosenRGB.r) * 0.65
-                    let errG = (oldG - chosenRGB.g) * 0.65
-                    let errB = (oldB - chosenRGB.b) * 0.65
+                    let errR = (oldR - chosenRGB.r) * 0.55
+                    let errG = (oldG - chosenRGB.g) * 0.55
+                    let errB = (oldB - chosenRGB.b) * 0.55
 
                     func addErr(_ rr: Int, _ cc: Int, _ w: Double) {
                         guard rr >= 0, rr < 30, cc >= 0, cc < 30 else { return }
@@ -171,6 +231,11 @@ final class MosaicEngine {
                 }
             }
         }
+
+        if !useDithering {
+            cleanIsolatedSpecks(&grid)
+        }
+
         return grid
     }
 
@@ -194,11 +259,9 @@ final class MosaicEngine {
         return renderer.image { context in
             let cg = context.cgContext
 
-            // Background
             UIColor(red: 248/255, green: 249/255, blue: 250/255, alpha: 1).setFill()
             cg.fill(CGRect(origin: .zero, size: canvasSize))
 
-            // Header Title
             let titleAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.boldSystemFont(ofSize: 20),
                 .foregroundColor: UIColor(white: 0.12, alpha: 1)
@@ -212,7 +275,6 @@ final class MosaicEngine {
 
             let gridTop = headerH + margin
 
-            // Column Labels
             for c in 0..<colCount {
                 let lbl = "\(colStart + c + 1)" as NSString
                 let sz = lbl.size(withAttributes: coordAttrs)
@@ -220,7 +282,6 @@ final class MosaicEngine {
                 lbl.draw(at: CGPoint(x: x, y: headerH + 10), withAttributes: coordAttrs)
             }
 
-            // Row Labels + Cells
             for r in 0..<rowCount {
                 let lbl = "\(rowStart + r + 1)" as NSString
                 let sz = lbl.size(withAttributes: coordAttrs)
@@ -238,14 +299,12 @@ final class MosaicEngine {
                     color.setFill()
                     cg.fill(rect)
 
-                    // Thin cell grid line
                     UIColor(white: 0.2, alpha: 1).setStroke()
                     cg.setLineWidth(1.0)
                     cg.stroke(rect)
                 }
             }
 
-            // Bold 3x3 Rubik's Cube Borders (every 3 cells)
             UIColor.black.setStroke()
             cg.setLineWidth(3.0)
             for c in stride(from: 0, through: colCount, by: 3) {
@@ -267,8 +326,8 @@ final class MosaicEngine {
     static func generate10Tiles(from grid: [[RubiksColor]]) -> [TileArtifact] {
         var tiles: [TileArtifact] = []
         var num = 1
-        for tr in 0..<5 {      // 5 rows of 6 = 30
-            for tc in 0..<2 {  // 2 cols of 15 = 30
+        for tr in 0..<5 {
+            for tc in 0..<2 {
                 let rStart = tr * 6
                 let cStart = tc * 15
                 let title = String(format: "Tile #%02d  |  Rows %d-%d, Cols %d-%d  (15x6)",
@@ -317,7 +376,6 @@ struct ContentView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    // Photo Picker & Settings Card
                     VStack(spacing: 12) {
                         PhotosPicker(selection: $selectedItem, matching: .images) {
                             Label(sourceImage == nil ? "Select Image" : "Change Image", systemImage: "photo.on.rectangle")
@@ -343,7 +401,6 @@ struct ContentView: View {
                     .background(Color(.secondarySystemBackground))
                     .cornerRadius(12)
 
-                    // Full 30x30 Master Preview
                     if let fullGridImage {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
@@ -370,7 +427,6 @@ struct ContentView: View {
                         .cornerRadius(12)
                     }
 
-                    // All 10 Numbered 15x6 Sub-Images
                     if !tiles.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("10 Sub-Images (15×6 Each)")
@@ -420,7 +476,7 @@ struct ContentView: View {
             rowCount: 30,
             colStart: 0,
             colCount: 30,
-            title: "Full 30x30 Rubik's Grid (6 Colors)",
+            title: "Mario Height=30, Padded Width=30 (6 Rubik's Colors)",
             cellSize: 28
         )
         tiles = MosaicEngine.generate10Tiles(from: grid)

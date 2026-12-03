@@ -35,8 +35,9 @@ enum RubiksColor: Int, CaseIterable {
 }
 
 enum FitMode: String, CaseIterable, Identifiable {
-    case fitHeightPadWhite = "Fit Height 30 + Pad"
-    case centerCropSquare  = "Center-Crop 30x30"
+    case gridImport        = "Grid Import"
+    case fitHeightPadWhite = "Fit + Pad"
+    case centerCropSquare  = "Center-Crop"
     var id: String { rawValue }
 }
 
@@ -74,6 +75,20 @@ final class MosaicEngine {
         // Green regions / accents
         if g > 110 && (g - r) > 25 && (g - b) > 15 {
             return .green
+        }
+
+        // Dark warm tones must be checked BEFORE the dark-outline rule below,
+        // otherwise brown boots (lum ~69) get swallowed as "black outline".
+        if r >= 90 && r > g && g > b && (r - b) >= 60 {
+            let gRatio = g / r
+            if gRatio < 0.35 {
+                // Very low green: dark red if bright enough, else a black/red blend -> outline
+                return r >= 125 ? .red : .blue
+            }
+            if gRatio <= 0.7 && (b / r) < 0.4 {
+                // Brown (boots, shading) -> Orange
+                return .orange
+            }
         }
 
         // Dark outlines, eyes, hair, mustache -> Blue
@@ -194,6 +209,186 @@ final class MosaicEngine {
         )
     }
 
+    // MARK: Direct pattern-grid import (screenshots of pixel-art patterns with grid lines)
+
+    /// Renders the image at its native size into an RGBA byte array (no resampling).
+    private static func nativeRGBA(_ cgImage: CGImage) -> [UInt8]? {
+        let w = cgImage.width
+        let h = cgImage.height
+        guard w > 0, h > 0, w * h <= 16_000_000 else { return nil }
+
+        var rgba = [UInt8](repeating: 255, count: w * h * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        var ok = false
+        rgba.withUnsafeMutableBytes { ptr in
+            guard let base = ptr.baseAddress,
+                  let ctx = CGContext(
+                    data: base,
+                    width: w,
+                    height: h,
+                    bitsPerComponent: 8,
+                    bytesPerRow: w * 4,
+                    space: cs,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else { return }
+            ctx.setFillColor(UIColor.white.cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.interpolationQuality = .none
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+            ok = true
+        }
+        return ok ? rgba : nil
+    }
+
+    /// Finds evenly spaced grid lines in a 0...1 "line-coloured pixel" profile.
+    /// Returns line centres (each line is the left/top edge of one cell) and the cell size.
+    private static func detectGridLines(_ profile: [Double]) -> (positions: [Double], spacing: Double)? {
+        guard let maxV = profile.max(), maxV > 0.3 else { return nil }
+        let threshold = 0.6 * maxV
+
+        var centers: [Double] = []
+        var group: [Int] = []
+        for i in 0..<profile.count where profile[i] >= threshold {
+            if let last = group.last, i - last > 2 {
+                centers.append(Double(group.reduce(0, +)) / Double(group.count))
+                group = []
+            }
+            group.append(i)
+        }
+        if !group.isEmpty {
+            centers.append(Double(group.reduce(0, +)) / Double(group.count))
+        }
+        guard centers.count >= 5 else { return nil }
+
+        var gaps: [Double] = []
+        for i in 1..<centers.count { gaps.append(centers[i] - centers[i - 1]) }
+        let sortedGaps = gaps.sorted()
+        let spacing = sortedGaps[sortedGaps.count / 2]
+        guard spacing >= 4 else { return nil }
+
+        // Keep the longest run of evenly spaced lines (drops stray header/underline lines)
+        var best: [Double] = []
+        var current: [Double] = [centers[0]]
+        for p in centers.dropFirst() {
+            let gap = p - current[current.count - 1]
+            if gap >= 0.75 * spacing && gap <= 1.25 * spacing {
+                current.append(p)
+            } else {
+                if current.count > best.count { best = current }
+                current = [p]
+            }
+        }
+        if current.count > best.count { best = current }
+        guard best.count >= 5 else { return nil }
+        return (best, spacing)
+    }
+
+    /// Reads every grid cell's colour directly from the full-resolution image.
+    /// Returns nil if no grid is found (caller falls back to the resize path).
+    private static func readPatternGrid(from cgImage: CGImage) -> [[RubiksColor]]? {
+        guard let rgba = nativeRGBA(cgImage) else { return nil }
+        let w = cgImage.width
+        let h = cgImage.height
+
+        var colCount = [Int](repeating: 0, count: w)
+        var rowCount = [Int](repeating: 0, count: h)
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = (y * w + x) * 4
+                let r = Double(rgba[i])
+                let g = Double(rgba[i + 1])
+                let b = Double(rgba[i + 2])
+                let lum = 0.299 * r + 0.587 * g + 0.114 * b
+                let chroma = max(r, max(g, b)) - min(r, min(g, b))
+                if chroma < 30 && lum < 215 {
+                    colCount[x] += 1
+                    rowCount[y] += 1
+                }
+            }
+        }
+
+        let colProfile = colCount.map { Double($0) / Double(h) }
+        let rowProfile = rowCount.map { Double($0) / Double(w) }
+        guard let cols = detectGridLines(colProfile),
+              let rows = detectGridLines(rowProfile) else { return nil }
+
+        // Patterns often have no closing border on the right/bottom, so add one trailing cell.
+        // Extra empty cells are harmless: they are cropped away later.
+        let xs = cols.positions + [cols.positions[cols.positions.count - 1] + cols.spacing]
+        let ys = rows.positions + [rows.positions[rows.positions.count - 1] + rows.spacing]
+
+        var cells: [[RubiksColor]] = []
+        for r in 0..<(ys.count - 1) {
+            var rowColors: [RubiksColor] = []
+            for c in 0..<(xs.count - 1) {
+                let x0 = xs[c]
+                let x1 = xs[c + 1]
+                let y0 = ys[r]
+                let y1 = ys[r + 1]
+
+                // Sample only the middle of the cell so grid lines never touch it
+                let xa = max(0, Int((x0 + (x1 - x0) * 0.3).rounded(.down)))
+                let xb = min(w - 1, Int((x0 + (x1 - x0) * 0.7).rounded(.down)))
+                let ya = max(0, Int((y0 + (y1 - y0) * 0.3).rounded(.down)))
+                let yb = min(h - 1, Int((y0 + (y1 - y0) * 0.7).rounded(.down)))
+                guard xa <= xb, ya <= yb else {
+                    rowColors.append(.white)
+                    continue
+                }
+
+                var rs: [UInt8] = []
+                var gs: [UInt8] = []
+                var bs: [UInt8] = []
+                for y in ya...yb {
+                    for x in xa...xb {
+                        let i = (y * w + x) * 4
+                        rs.append(rgba[i])
+                        gs.append(rgba[i + 1])
+                        bs.append(rgba[i + 2])
+                    }
+                }
+                rs.sort(); gs.sort(); bs.sort()
+                let mid = rs.count / 2
+                rowColors.append(
+                    classifyRubiksColor(r: Double(rs[mid]), g: Double(gs[mid]), b: Double(bs[mid]))
+                )
+            }
+            cells.append(rowColors)
+        }
+        return cells
+    }
+
+    /// Crops the sprite to its bounding box, scales it to fit 30x30 (nearest cell), centres it on white.
+    private static func fitSpriteGrid(_ cells: [[RubiksColor]]) -> [[RubiksColor]] {
+        var out = Array(repeating: Array(repeating: RubiksColor.white, count: 30), count: 30)
+
+        var minR = Int.max, maxR = -1, minC = Int.max, maxC = -1
+        for (r, row) in cells.enumerated() {
+            for (c, color) in row.enumerated() where color != .white {
+                minR = min(minR, r); maxR = max(maxR, r)
+                minC = min(minC, c); maxC = max(maxC, c)
+            }
+        }
+        guard maxR >= minR, maxC >= minC else { return out }
+
+        let srcH = maxR - minR + 1
+        let srcW = maxC - minC + 1
+        let scale = min(30.0 / Double(srcW), 30.0 / Double(srcH))
+        let tw = max(1, min(30, Int((Double(srcW) * scale).rounded())))
+        let th = max(1, min(30, Int((Double(srcH) * scale).rounded())))
+        let padX = (30 - tw) / 2
+        let padY = (30 - th) / 2
+
+        for r in 0..<th {
+            for c in 0..<tw {
+                let sr = min(srcH - 1, Int((Double(r) + 0.5) * Double(srcH) / Double(th)))
+                let sc = min(srcW - 1, Int((Double(c) + 0.5) * Double(srcW) / Double(tw)))
+                out[padY + r][padX + c] = cells[minR + sr][minC + sc]
+            }
+        }
+        return out
+    }
+
     private static func cleanIsolatedSpecks(_ grid: inout [[RubiksColor]]) {
         let original = grid
         for r in 0..<30 {
@@ -222,6 +417,12 @@ final class MosaicEngine {
         let normalized = normalizeOrientation(source)
         guard let cgImage = normalized.cgImage else {
             return Array(repeating: Array(repeating: .white, count: 30), count: 30)
+        }
+
+        // Direct import: read each pattern cell from the full-resolution image (no shrinking).
+        // If no grid is detected, fall through to the Fit + Pad path below.
+        if fitMode == .gridImport, let cells = readPatternGrid(from: cgImage) {
+            return fitSpriteGrid(cells)
         }
 
         let srcW = cgImage.width
@@ -259,7 +460,7 @@ final class MosaicEngine {
                     ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: 30, height: 30))
                 }
 
-            case .fitHeightPadWhite:
+            case .fitHeightPadWhite, .gridImport:
                 let box = subjectCropRect(in: cgImage)
                 let cropped = cgImage.cropping(to: box) ?? cgImage
                 let bw = max(1.0, box.width)
@@ -448,7 +649,7 @@ final class MosaicEngine {
 struct ContentView: View {
     @State private var selectedItem: PhotosPickerItem?
     @State private var sourceImage: UIImage?
-    @State private var fitMode: FitMode = .fitHeightPadWhite
+    @State private var fitMode: FitMode = .gridImport
     @State private var useDithering: Bool = false
 
     @State private var fullGridImage: UIImage?

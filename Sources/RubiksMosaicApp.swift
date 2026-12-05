@@ -2,30 +2,58 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 
-// MARK: - 1. Standard 6 Rubik's Cube Colors
-enum RubiksColor: Int, CaseIterable {
-    case white = 0, green, blue, red, yellow, orange
+// MARK: - 1. Cell colors
+/// A cell color. Codes 0...5 are the six cube-color slots (white/background, green, blue, red,
+/// yellow, orange). Codes 6...261 are the 256-color palette, used only by Closest Match mode.
+struct RubiksColor: Equatable {
+    let code: Int
+
+    static let white  = RubiksColor(code: 0)   // slot 1 / background
+    static let green  = RubiksColor(code: 1)
+    static let blue   = RubiksColor(code: 2)
+    static let red    = RubiksColor(code: 3)
+    static let yellow = RubiksColor(code: 4)
+    static let orange = RubiksColor(code: 5)
+
+    static let allCases: [RubiksColor] = [.white, .green, .blue, .red, .yellow, .orange]
+
+    init(code: Int) {
+        self.code = code
+    }
+
+    init?(rawValue: Int) {
+        guard rawValue >= 0 && rawValue <= 5 else { return nil }
+        self.code = rawValue
+    }
+
+    var rawValue: Int { code }
 
     var name: String {
-        switch self {
-        case .white:  return "White"
-        case .green:  return "Green"
-        case .blue:   return "Blue"
-        case .red:    return "Red"
-        case .yellow: return "Yellow"
-        case .orange: return "Orange"
+        if code >= 6 {
+            return PaletteLibrary.xterm256[min(max(code - 6, 0), 255)].name
+        }
+        switch code {
+        case 0:  return "White"
+        case 1:  return "Green"
+        case 2:  return "Blue"
+        case 3:  return "Red"
+        case 4:  return "Yellow"
+        default: return "Orange"
         }
     }
 
     var rgb: (r: Double, g: Double, b: Double) {
+        if code >= 6 {
+            return PaletteLibrary.xtermRGB[min(max(code - 6, 0), 255)]
+        }
         if ActivePalette.useCustom { return ActivePalette.rgb(for: self) }
-        switch self {
-        case .white:  return (255, 255, 255)
-        case .green:  return (0, 155, 72)
-        case .blue:   return (0, 70, 173)
-        case .red:    return (183, 18, 52)
-        case .yellow: return (255, 213, 0)
-        case .orange: return (255, 115, 0)
+        switch code {
+        case 1:  return (0, 155, 72)
+        case 2:  return (0, 70, 173)
+        case 3:  return (183, 18, 52)
+        case 4:  return (255, 213, 0)
+        case 5:  return (255, 115, 0)
+        default: return (255, 255, 255)
         }
     }
 
@@ -33,6 +61,12 @@ enum RubiksColor: Int, CaseIterable {
         let c = rgb
         return UIColor(red: c.r / 255.0, green: c.g / 255.0, blue: c.b / 255.0, alpha: 1.0)
     }
+}
+
+enum ColorSelectionMode: String, CaseIterable, Identifiable {
+    case palette      = "Default"
+    case closestMatch = "Closest Match"
+    var id: String { rawValue }
 }
 
 enum FitMode: String, CaseIterable, Identifiable {
@@ -77,6 +111,7 @@ struct TileSpec: Identifiable {
 final class MosaicEngine {
 
     static func classifyRubiksColor(r: Double, g: Double, b: Double) -> RubiksColor {
+        if ActivePalette.closestMatch { return ActivePalette.closestOf256(r: r, g: g, b: b) }
         if ActivePalette.useCustom { return ActivePalette.nearest(r: r, g: g, b: b) }
 
         let lum = 0.299 * r + 0.587 * g + 0.114 * b
@@ -560,7 +595,7 @@ final class MosaicEngine {
                 let chosen = classifyRubiksColor(r: oldR, g: oldG, b: oldB)
                 grid[r][c] = chosen
 
-                if useDithering {
+                if useDithering && !(ActivePalette.closestMatch && chosen == .white) {
                     let chosenRGB = chosen.rgb
                     let errR = (oldR - chosenRGB.r) * 0.55
                     let errG = (oldG - chosenRGB.g) * 0.55
@@ -580,7 +615,7 @@ final class MosaicEngine {
             }
         }
 
-        if !useDithering {
+        if !useDithering && !ActivePalette.closestMatch {
             cleanIsolatedSpecks(&grid, cols: cols, rows: rows)
         }
 
@@ -886,6 +921,7 @@ struct ContentView: View {
     @State private var sourceImage: UIImage?
     @State private var fitMode: FitMode = .gridImport
     @State private var useDithering: Bool = false
+    @State private var colorMode: ColorSelectionMode = .palette
 
     @State private var config = MosaicConfig()
     @State private var ownedCubes: Int?
@@ -907,7 +943,7 @@ struct ContentView: View {
                     inputCard
                     layoutCard
 
-                    CustomPaletteSection(onChange: { regenerate() })
+                    CustomPaletteSection(closestMatch: colorMode == .closestMatch, onChange: { regenerate() })
 
                     if let fullGridImage {
                         masterGridCard(fullGridImage)
@@ -933,6 +969,10 @@ struct ContentView: View {
             }
             .onChange(of: fitMode) { _, _ in regenerate() }
             .onChange(of: useDithering) { _, _ in regenerate() }
+            .onChange(of: colorMode) { _, newMode in
+                ActivePalette.closestMatch = (newMode == .closestMatch)
+                regenerate()
+            }
             .onChange(of: config) { _, _ in regenerate() }
             .sheet(isPresented: $showShareSheet) {
                 ShareSheet(items: exportURLs)
@@ -963,6 +1003,22 @@ struct ContentView: View {
 
             Toggle("Enable Dithering (Best for Photos)", isOn: $useDithering)
                 .font(.subheadline)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Color selection")
+                    .font(.subheadline)
+                Picker("Color selection", selection: $colorMode) {
+                    ForEach(ColorSelectionMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text(colorMode == .palette
+                     ? "Uses the closest of the six palette colors."
+                     : "Uses the closest of all 256 colors, so the mosaic can have more than six colors.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         }
         .padding()
         .background(Color(.secondarySystemBackground))
@@ -1182,6 +1238,9 @@ enum PaletteLibrary {
         PaletteColor(index: -1, hex: "FFD500", name: "Standard Yellow"),
         PaletteColor(index: -1, hex: "FF7300", name: "Standard Orange")
     ]
+
+    /// RGB of every xterm color, computed once.
+    static let xtermRGB: [(r: Double, g: Double, b: Double)] = PaletteLibrary.xterm256.map { $0.rgb }
 
     /// Searches by color name, hex code (with or without #), or xterm index.
     static func search(_ text: String) -> [PaletteColor] {
@@ -1460,6 +1519,10 @@ enum PaletteLibrary {
 
 enum ActivePalette {
     static var useCustom = false
+    static var closestMatch = false
+
+    private static let xtermLabs: [(Double, Double, Double)] =
+        PaletteLibrary.xterm256.map { ActivePalette.lab($0.rgb.r, $0.rgb.g, $0.rgb.b) }
 
     /// Exactly six colors. Index matches `RubiksColor.rawValue`.
     static var slots: [PaletteColor] = PaletteLibrary.standardSix {
@@ -1495,6 +1558,29 @@ enum ActivePalette {
             }
         }
         return RubiksColor(rawValue: best) ?? .white
+    }
+
+    /// Closest of all 256 colors (perceptual Lab distance).
+    /// Near-white source pixels still become the background slot (slot 1).
+    static func closestOf256(r: Double, g: Double, b: Double) -> RubiksColor {
+        let lum = 0.299 * r + 0.587 * g + 0.114 * b
+        let chroma = max(r, max(g, b)) - min(r, min(g, b))
+        if lum > 235 && chroma < 24 { return .white }
+
+        let t = ActivePalette.lab(r, g, b)
+        var best = 0
+        var bestDist = Double.greatestFiniteMagnitude
+        for (i, l) in xtermLabs.enumerated() {
+            let dl = t.0 - l.0
+            let da = t.1 - l.1
+            let db = t.2 - l.2
+            let d = dl * dl + da * da + db * db
+            if d < bestDist {
+                bestDist = d
+                best = i
+            }
+        }
+        return RubiksColor(code: 6 + best)
     }
 
     private static func lab(_ r: Double, _ g: Double, _ b: Double) -> (Double, Double, Double) {
@@ -1578,6 +1664,7 @@ struct PaletteColorPicker: View {
 // MARK: - Toggle + six slots (drop this into ContentView)
 
 struct CustomPaletteSection: View {
+    var closestMatch: Bool = false
     var onChange: () -> Void
 
     @State private var useCustom = false
@@ -1590,7 +1677,9 @@ struct CustomPaletteSection: View {
                 .font(.headline)
 
             if useCustom {
-                Text("Pick the six colors your cubes use. Slot 1 is the background (blank) color.")
+                Text(closestMatch
+                     ? "Closest Match is on: only slot 1 (the background color) is used."
+                     : "Pick the six colors your cubes use. Slot 1 is the background (blank) color.")
                     .font(.caption)
                     .foregroundColor(.secondary)
 
@@ -1619,6 +1708,8 @@ struct CustomPaletteSection: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .disabled(closestMatch && i != 0)
+                    .opacity(closestMatch && i != 0 ? 0.4 : 1.0)
                 }
 
                 Button("Reset to standard cube colors") {

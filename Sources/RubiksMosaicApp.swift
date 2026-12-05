@@ -18,6 +18,7 @@ enum RubiksColor: Int, CaseIterable {
     }
 
     var rgb: (r: Double, g: Double, b: Double) {
+        if ActivePalette.useCustom { return ActivePalette.rgb(for: self) }
         switch self {
         case .white:  return (255, 255, 255)
         case .green:  return (0, 155, 72)
@@ -76,6 +77,8 @@ struct TileSpec: Identifiable {
 final class MosaicEngine {
 
     static func classifyRubiksColor(r: Double, g: Double, b: Double) -> RubiksColor {
+        if ActivePalette.useCustom { return ActivePalette.nearest(r: r, g: g, b: b) }
+
         let lum = 0.299 * r + 0.587 * g + 0.114 * b
         let maxC = max(r, max(g, b))
         let minC = min(r, min(g, b))
@@ -904,6 +907,8 @@ struct ContentView: View {
                     inputCard
                     layoutCard
 
+                    CustomPaletteSection(onChange: { regenerate() })
+
                     if let fullGridImage {
                         masterGridCard(fullGridImage)
                     }
@@ -1145,3 +1150,503 @@ struct RubiksMosaicApp: App {
         }
     }
 }
+
+// MARK: - Palette model
+
+struct PaletteColor: Identifiable, Equatable {
+    let index: Int      // xterm-256 index, or -1 for the built-in standard cube colors
+    let hex: String     // "RRGGBB", no leading #
+    let name: String
+
+    var id: String { "\(index)-\(hex)" }
+
+    var rgb: (r: Double, g: Double, b: Double) {
+        let v = UInt32(hex, radix: 16) ?? 0
+        return (Double((v >> 16) & 0xFF), Double((v >> 8) & 0xFF), Double(v & 0xFF))
+    }
+
+    var color: Color {
+        let c = rgb
+        return Color(red: c.r / 255.0, green: c.g / 255.0, blue: c.b / 255.0)
+    }
+}
+
+enum PaletteLibrary {
+    /// The six standard cube colors, in the same order as `RubiksColor`
+    /// (white, green, blue, red, yellow, orange). Slot 1 is the background color.
+    static let standardSix: [PaletteColor] = [
+        PaletteColor(index: -1, hex: "FFFFFF", name: "Standard White"),
+        PaletteColor(index: -1, hex: "009B48", name: "Standard Green"),
+        PaletteColor(index: -1, hex: "0046AD", name: "Standard Blue"),
+        PaletteColor(index: -1, hex: "B71234", name: "Standard Red"),
+        PaletteColor(index: -1, hex: "FFD500", name: "Standard Yellow"),
+        PaletteColor(index: -1, hex: "FF7300", name: "Standard Orange")
+    ]
+
+    /// Searches by color name, hex code (with or without #), or xterm index.
+    static func search(_ text: String) -> [PaletteColor] {
+        let q = text.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return xterm256 }
+        let hexQuery = q.hasPrefix("#") ? String(q.dropFirst()) : q
+        return xterm256.filter {
+            $0.name.lowercased().contains(q)
+                || $0.hex.lowercased().contains(hexQuery)
+                || String($0.index) == q
+        }
+    }
+
+    /// The standard 256-color palette with generated names.
+    static let xterm256: [PaletteColor] = [
+        PaletteColor(index: 0, hex: "000000", name: "Black 1"),
+        PaletteColor(index: 1, hex: "800000", name: "Maroon 1"),
+        PaletteColor(index: 2, hex: "008000", name: "Dark Green 1"),
+        PaletteColor(index: 3, hex: "808000", name: "Olive 2"),
+        PaletteColor(index: 4, hex: "000080", name: "Dark Blue 1"),
+        PaletteColor(index: 5, hex: "800080", name: "Dark Magenta 2"),
+        PaletteColor(index: 6, hex: "008080", name: "Dark Cyan 1"),
+        PaletteColor(index: 7, hex: "C0C0C0", name: "Light Gray 6"),
+        PaletteColor(index: 8, hex: "808080", name: "Gray 6"),
+        PaletteColor(index: 9, hex: "FF0000", name: "Vivid Red 2"),
+        PaletteColor(index: 10, hex: "00FF00", name: "Vivid Green 2"),
+        PaletteColor(index: 11, hex: "FFFF00", name: "Vivid Yellow 2"),
+        PaletteColor(index: 12, hex: "0000FF", name: "Vivid Blue 2"),
+        PaletteColor(index: 13, hex: "FF00FF", name: "Vivid Magenta 5"),
+        PaletteColor(index: 14, hex: "00FFFF", name: "Vivid Cyan 4"),
+        PaletteColor(index: 15, hex: "FFFFFF", name: "White 1"),
+        PaletteColor(index: 16, hex: "000000", name: "Black 2"),
+        PaletteColor(index: 17, hex: "00005F", name: "Very Dark Blue"),
+        PaletteColor(index: 18, hex: "000087", name: "Dark Blue 2"),
+        PaletteColor(index: 19, hex: "0000AF", name: "Dark Blue 3"),
+        PaletteColor(index: 20, hex: "0000D7", name: "Vivid Blue 1"),
+        PaletteColor(index: 21, hex: "0000FF", name: "Vivid Blue 3"),
+        PaletteColor(index: 22, hex: "005F00", name: "Very Dark Green"),
+        PaletteColor(index: 23, hex: "005F5F", name: "Very Dark Cyan"),
+        PaletteColor(index: 24, hex: "005F87", name: "Dark Sky Blue 1"),
+        PaletteColor(index: 25, hex: "005FAF", name: "Dark Sky Blue 2"),
+        PaletteColor(index: 26, hex: "005FD7", name: "Vivid Sky Blue 1"),
+        PaletteColor(index: 27, hex: "005FFF", name: "Vivid Blue 4"),
+        PaletteColor(index: 28, hex: "008700", name: "Dark Green 2"),
+        PaletteColor(index: 29, hex: "00875F", name: "Dark Teal 1"),
+        PaletteColor(index: 30, hex: "008787", name: "Dark Cyan 2"),
+        PaletteColor(index: 31, hex: "0087AF", name: "Dark Cyan 3"),
+        PaletteColor(index: 32, hex: "0087D7", name: "Vivid Sky Blue 2"),
+        PaletteColor(index: 33, hex: "0087FF", name: "Vivid Sky Blue 3"),
+        PaletteColor(index: 34, hex: "00AF00", name: "Dark Green 3"),
+        PaletteColor(index: 35, hex: "00AF5F", name: "Dark Teal 2"),
+        PaletteColor(index: 36, hex: "00AF87", name: "Dark Teal 3"),
+        PaletteColor(index: 37, hex: "00AFAF", name: "Dark Cyan 4"),
+        PaletteColor(index: 38, hex: "00AFD7", name: "Vivid Cyan 1"),
+        PaletteColor(index: 39, hex: "00AFFF", name: "Vivid Sky Blue 4"),
+        PaletteColor(index: 40, hex: "00D700", name: "Vivid Green 1"),
+        PaletteColor(index: 41, hex: "00D75F", name: "Vivid Green 4"),
+        PaletteColor(index: 42, hex: "00D787", name: "Vivid Teal 1"),
+        PaletteColor(index: 43, hex: "00D7AF", name: "Vivid Teal 2"),
+        PaletteColor(index: 44, hex: "00D7D7", name: "Vivid Cyan 2"),
+        PaletteColor(index: 45, hex: "00D7FF", name: "Vivid Cyan 3"),
+        PaletteColor(index: 46, hex: "00FF00", name: "Vivid Green 3"),
+        PaletteColor(index: 47, hex: "00FF5F", name: "Vivid Green 6"),
+        PaletteColor(index: 48, hex: "00FF87", name: "Vivid Teal 3"),
+        PaletteColor(index: 49, hex: "00FFAF", name: "Vivid Teal 4"),
+        PaletteColor(index: 50, hex: "00FFD7", name: "Vivid Teal 5"),
+        PaletteColor(index: 51, hex: "00FFFF", name: "Vivid Cyan 5"),
+        PaletteColor(index: 52, hex: "5F0000", name: "Very Dark Maroon"),
+        PaletteColor(index: 53, hex: "5F005F", name: "Very Dark Magenta"),
+        PaletteColor(index: 54, hex: "5F0087", name: "Dark Purple 1"),
+        PaletteColor(index: 55, hex: "5F00AF", name: "Dark Indigo"),
+        PaletteColor(index: 56, hex: "5F00D7", name: "Vivid Indigo 1"),
+        PaletteColor(index: 57, hex: "5F00FF", name: "Vivid Indigo 2"),
+        PaletteColor(index: 58, hex: "5F5F00", name: "Very Dark Olive"),
+        PaletteColor(index: 59, hex: "5F5F5F", name: "Gray 2"),
+        PaletteColor(index: 60, hex: "5F5F87", name: "Muted Blue 1"),
+        PaletteColor(index: 61, hex: "5F5FAF", name: "Muted Blue 2"),
+        PaletteColor(index: 62, hex: "5F5FD7", name: "Blue 1"),
+        PaletteColor(index: 63, hex: "5F5FFF", name: "Light Blue 1"),
+        PaletteColor(index: 64, hex: "5F8700", name: "Dark Lime 1"),
+        PaletteColor(index: 65, hex: "5F875F", name: "Muted Green 1"),
+        PaletteColor(index: 66, hex: "5F8787", name: "Muted Cyan 1"),
+        PaletteColor(index: 67, hex: "5F87AF", name: "Muted Sky Blue"),
+        PaletteColor(index: 68, hex: "5F87D7", name: "Blue 2"),
+        PaletteColor(index: 69, hex: "5F87FF", name: "Light Blue 2"),
+        PaletteColor(index: 70, hex: "5FAF00", name: "Dark Lime 2"),
+        PaletteColor(index: 71, hex: "5FAF5F", name: "Muted Green 2"),
+        PaletteColor(index: 72, hex: "5FAF87", name: "Muted Teal"),
+        PaletteColor(index: 73, hex: "5FAFAF", name: "Muted Cyan 2"),
+        PaletteColor(index: 74, hex: "5FAFD7", name: "Sky Blue"),
+        PaletteColor(index: 75, hex: "5FAFFF", name: "Light Sky Blue 1"),
+        PaletteColor(index: 76, hex: "5FD700", name: "Vivid Green 5"),
+        PaletteColor(index: 77, hex: "5FD75F", name: "Green 1"),
+        PaletteColor(index: 78, hex: "5FD787", name: "Green 2"),
+        PaletteColor(index: 79, hex: "5FD7AF", name: "Teal"),
+        PaletteColor(index: 80, hex: "5FD7D7", name: "Cyan"),
+        PaletteColor(index: 81, hex: "5FD7FF", name: "Light Sky Blue 3"),
+        PaletteColor(index: 82, hex: "5FFF00", name: "Vivid Green 7"),
+        PaletteColor(index: 83, hex: "5FFF5F", name: "Light Green 1"),
+        PaletteColor(index: 84, hex: "5FFF87", name: "Light Green 2"),
+        PaletteColor(index: 85, hex: "5FFFAF", name: "Light Teal 1"),
+        PaletteColor(index: 86, hex: "5FFFD7", name: "Light Teal 3"),
+        PaletteColor(index: 87, hex: "5FFFFF", name: "Light Cyan 2"),
+        PaletteColor(index: 88, hex: "870000", name: "Maroon 2"),
+        PaletteColor(index: 89, hex: "87005F", name: "Dark Magenta 1"),
+        PaletteColor(index: 90, hex: "870087", name: "Dark Magenta 3"),
+        PaletteColor(index: 91, hex: "8700AF", name: "Dark Purple 2"),
+        PaletteColor(index: 92, hex: "8700D7", name: "Vivid Purple 1"),
+        PaletteColor(index: 93, hex: "8700FF", name: "Vivid Indigo 3"),
+        PaletteColor(index: 94, hex: "875F00", name: "Olive 1"),
+        PaletteColor(index: 95, hex: "875F5F", name: "Muted Red 1"),
+        PaletteColor(index: 96, hex: "875F87", name: "Muted Magenta 1"),
+        PaletteColor(index: 97, hex: "875FAF", name: "Muted Indigo"),
+        PaletteColor(index: 98, hex: "875FD7", name: "Indigo"),
+        PaletteColor(index: 99, hex: "875FFF", name: "Light Indigo 1"),
+        PaletteColor(index: 100, hex: "878700", name: "Olive 3"),
+        PaletteColor(index: 101, hex: "87875F", name: "Muted Yellow 1"),
+        PaletteColor(index: 102, hex: "878787", name: "Gray 8"),
+        PaletteColor(index: 103, hex: "8787AF", name: "Muted Blue 3"),
+        PaletteColor(index: 104, hex: "8787D7", name: "Light Blue 3"),
+        PaletteColor(index: 105, hex: "8787FF", name: "Light Blue 4"),
+        PaletteColor(index: 106, hex: "87AF00", name: "Dark Lime 3"),
+        PaletteColor(index: 107, hex: "87AF5F", name: "Muted Green 3"),
+        PaletteColor(index: 108, hex: "87AF87", name: "Muted Green 4"),
+        PaletteColor(index: 109, hex: "87AFAF", name: "Muted Cyan 3"),
+        PaletteColor(index: 110, hex: "87AFD7", name: "Light Sky Blue 2"),
+        PaletteColor(index: 111, hex: "87AFFF", name: "Light Blue 5"),
+        PaletteColor(index: 112, hex: "87D700", name: "Vivid Lime 1"),
+        PaletteColor(index: 113, hex: "87D75F", name: "Green 3"),
+        PaletteColor(index: 114, hex: "87D787", name: "Light Green 3"),
+        PaletteColor(index: 115, hex: "87D7AF", name: "Light Teal 2"),
+        PaletteColor(index: 116, hex: "87D7D7", name: "Light Cyan 1"),
+        PaletteColor(index: 117, hex: "87D7FF", name: "Light Sky Blue 4"),
+        PaletteColor(index: 118, hex: "87FF00", name: "Vivid Lime 2"),
+        PaletteColor(index: 119, hex: "87FF5F", name: "Light Green 4"),
+        PaletteColor(index: 120, hex: "87FF87", name: "Light Green 5"),
+        PaletteColor(index: 121, hex: "87FFAF", name: "Light Green 8"),
+        PaletteColor(index: 122, hex: "87FFD7", name: "Light Teal 4"),
+        PaletteColor(index: 123, hex: "87FFFF", name: "Light Cyan 4"),
+        PaletteColor(index: 124, hex: "AF0000", name: "Dark Red"),
+        PaletteColor(index: 125, hex: "AF005F", name: "Dark Rose"),
+        PaletteColor(index: 126, hex: "AF0087", name: "Dark Magenta 4"),
+        PaletteColor(index: 127, hex: "AF00AF", name: "Dark Magenta 5"),
+        PaletteColor(index: 128, hex: "AF00D7", name: "Vivid Purple 2"),
+        PaletteColor(index: 129, hex: "AF00FF", name: "Vivid Purple 3"),
+        PaletteColor(index: 130, hex: "AF5F00", name: "Brown"),
+        PaletteColor(index: 131, hex: "AF5F5F", name: "Muted Red 2"),
+        PaletteColor(index: 132, hex: "AF5F87", name: "Muted Pink"),
+        PaletteColor(index: 133, hex: "AF5FAF", name: "Muted Magenta 2"),
+        PaletteColor(index: 134, hex: "AF5FD7", name: "Purple"),
+        PaletteColor(index: 135, hex: "AF5FFF", name: "Light Indigo 2"),
+        PaletteColor(index: 136, hex: "AF8700", name: "Olive 4"),
+        PaletteColor(index: 137, hex: "AF875F", name: "Muted Orange"),
+        PaletteColor(index: 138, hex: "AF8787", name: "Muted Red 3"),
+        PaletteColor(index: 139, hex: "AF87AF", name: "Muted Magenta 3"),
+        PaletteColor(index: 140, hex: "AF87D7", name: "Light Indigo 3"),
+        PaletteColor(index: 141, hex: "AF87FF", name: "Light Indigo 4"),
+        PaletteColor(index: 142, hex: "AFAF00", name: "Olive 5"),
+        PaletteColor(index: 143, hex: "AFAF5F", name: "Muted Yellow 2"),
+        PaletteColor(index: 144, hex: "AFAF87", name: "Muted Yellow 3"),
+        PaletteColor(index: 145, hex: "AFAFAF", name: "Light Gray 3"),
+        PaletteColor(index: 146, hex: "AFAFD7", name: "Light Blue 6"),
+        PaletteColor(index: 147, hex: "AFAFFF", name: "Pale Blue 1"),
+        PaletteColor(index: 148, hex: "AFD700", name: "Vivid Lime 3"),
+        PaletteColor(index: 149, hex: "AFD75F", name: "Lime"),
+        PaletteColor(index: 150, hex: "AFD787", name: "Light Green 6"),
+        PaletteColor(index: 151, hex: "AFD7AF", name: "Light Green 9"),
+        PaletteColor(index: 152, hex: "AFD7D7", name: "Light Cyan 3"),
+        PaletteColor(index: 153, hex: "AFD7FF", name: "Pale Sky Blue"),
+        PaletteColor(index: 154, hex: "AFFF00", name: "Vivid Lime 4"),
+        PaletteColor(index: 155, hex: "AFFF5F", name: "Light Green 7"),
+        PaletteColor(index: 156, hex: "AFFF87", name: "Light Green 10"),
+        PaletteColor(index: 157, hex: "AFFFAF", name: "Pale Green 1"),
+        PaletteColor(index: 158, hex: "AFFFD7", name: "Pale Teal"),
+        PaletteColor(index: 159, hex: "AFFFFF", name: "Pale Cyan 1"),
+        PaletteColor(index: 160, hex: "D70000", name: "Vivid Red 1"),
+        PaletteColor(index: 161, hex: "D7005F", name: "Vivid Rose 1"),
+        PaletteColor(index: 162, hex: "D70087", name: "Vivid Rose 2"),
+        PaletteColor(index: 163, hex: "D700AF", name: "Vivid Magenta 1"),
+        PaletteColor(index: 164, hex: "D700D7", name: "Vivid Magenta 2"),
+        PaletteColor(index: 165, hex: "D700FF", name: "Vivid Purple 4"),
+        PaletteColor(index: 166, hex: "D75F00", name: "Vivid Orange 1"),
+        PaletteColor(index: 167, hex: "D75F5F", name: "Red"),
+        PaletteColor(index: 168, hex: "D75F87", name: "Pink 1"),
+        PaletteColor(index: 169, hex: "D75FAF", name: "Pink 2"),
+        PaletteColor(index: 170, hex: "D75FD7", name: "Magenta"),
+        PaletteColor(index: 171, hex: "D75FFF", name: "Light Purple 1"),
+        PaletteColor(index: 172, hex: "D78700", name: "Vivid Orange 2"),
+        PaletteColor(index: 173, hex: "D7875F", name: "Orange"),
+        PaletteColor(index: 174, hex: "D78787", name: "Light Red 2"),
+        PaletteColor(index: 175, hex: "D787AF", name: "Light Pink 1"),
+        PaletteColor(index: 176, hex: "D787D7", name: "Light Magenta 1"),
+        PaletteColor(index: 177, hex: "D787FF", name: "Light Purple 2"),
+        PaletteColor(index: 178, hex: "D7AF00", name: "Vivid Gold 1"),
+        PaletteColor(index: 179, hex: "D7AF5F", name: "Gold"),
+        PaletteColor(index: 180, hex: "D7AF87", name: "Light Orange 2"),
+        PaletteColor(index: 181, hex: "D7AFAF", name: "Light Red 5"),
+        PaletteColor(index: 182, hex: "D7AFD7", name: "Light Magenta 3"),
+        PaletteColor(index: 183, hex: "D7AFFF", name: "Pale Indigo"),
+        PaletteColor(index: 184, hex: "D7D700", name: "Vivid Yellow 1"),
+        PaletteColor(index: 185, hex: "D7D75F", name: "Yellow"),
+        PaletteColor(index: 186, hex: "D7D787", name: "Light Yellow 1"),
+        PaletteColor(index: 187, hex: "D7D7AF", name: "Light Yellow 2"),
+        PaletteColor(index: 188, hex: "D7D7D7", name: "Light Gray 9"),
+        PaletteColor(index: 189, hex: "D7D7FF", name: "Pale Blue 2"),
+        PaletteColor(index: 190, hex: "D7FF00", name: "Vivid Lime 5"),
+        PaletteColor(index: 191, hex: "D7FF5F", name: "Light Lime 1"),
+        PaletteColor(index: 192, hex: "D7FF87", name: "Light Lime 2"),
+        PaletteColor(index: 193, hex: "D7FFAF", name: "Pale Green 2"),
+        PaletteColor(index: 194, hex: "D7FFD7", name: "Pale Green 3"),
+        PaletteColor(index: 195, hex: "D7FFFF", name: "Pale Cyan 2"),
+        PaletteColor(index: 196, hex: "FF0000", name: "Vivid Red 3"),
+        PaletteColor(index: 197, hex: "FF005F", name: "Vivid Pink 1"),
+        PaletteColor(index: 198, hex: "FF0087", name: "Vivid Pink 2"),
+        PaletteColor(index: 199, hex: "FF00AF", name: "Vivid Magenta 3"),
+        PaletteColor(index: 200, hex: "FF00D7", name: "Vivid Magenta 4"),
+        PaletteColor(index: 201, hex: "FF00FF", name: "Vivid Magenta 6"),
+        PaletteColor(index: 202, hex: "FF5F00", name: "Vivid Orange 3"),
+        PaletteColor(index: 203, hex: "FF5F5F", name: "Light Red 1"),
+        PaletteColor(index: 204, hex: "FF5F87", name: "Light Red 3"),
+        PaletteColor(index: 205, hex: "FF5FAF", name: "Light Pink 2"),
+        PaletteColor(index: 206, hex: "FF5FD7", name: "Light Magenta 2"),
+        PaletteColor(index: 207, hex: "FF5FFF", name: "Light Magenta 4"),
+        PaletteColor(index: 208, hex: "FF8700", name: "Vivid Orange 4"),
+        PaletteColor(index: 209, hex: "FF875F", name: "Light Orange 1"),
+        PaletteColor(index: 210, hex: "FF8787", name: "Light Red 4"),
+        PaletteColor(index: 211, hex: "FF87AF", name: "Light Pink 3"),
+        PaletteColor(index: 212, hex: "FF87D7", name: "Light Pink 4"),
+        PaletteColor(index: 213, hex: "FF87FF", name: "Light Magenta 5"),
+        PaletteColor(index: 214, hex: "FFAF00", name: "Vivid Gold 2"),
+        PaletteColor(index: 215, hex: "FFAF5F", name: "Light Orange 3"),
+        PaletteColor(index: 216, hex: "FFAF87", name: "Light Orange 4"),
+        PaletteColor(index: 217, hex: "FFAFAF", name: "Pale Red 1"),
+        PaletteColor(index: 218, hex: "FFAFD7", name: "Pale Pink"),
+        PaletteColor(index: 219, hex: "FFAFFF", name: "Pale Magenta 1"),
+        PaletteColor(index: 220, hex: "FFD700", name: "Vivid Gold 3"),
+        PaletteColor(index: 221, hex: "FFD75F", name: "Light Gold 1"),
+        PaletteColor(index: 222, hex: "FFD787", name: "Light Gold 2"),
+        PaletteColor(index: 223, hex: "FFD7AF", name: "Pale Orange"),
+        PaletteColor(index: 224, hex: "FFD7D7", name: "Pale Red 2"),
+        PaletteColor(index: 225, hex: "FFD7FF", name: "Pale Magenta 2"),
+        PaletteColor(index: 226, hex: "FFFF00", name: "Vivid Yellow 3"),
+        PaletteColor(index: 227, hex: "FFFF5F", name: "Light Yellow 3"),
+        PaletteColor(index: 228, hex: "FFFF87", name: "Light Yellow 4"),
+        PaletteColor(index: 229, hex: "FFFFAF", name: "Pale Yellow 1"),
+        PaletteColor(index: 230, hex: "FFFFD7", name: "Pale Yellow 2"),
+        PaletteColor(index: 231, hex: "FFFFFF", name: "White 2"),
+        PaletteColor(index: 232, hex: "080808", name: "Black 3"),
+        PaletteColor(index: 233, hex: "121212", name: "Near Black 1"),
+        PaletteColor(index: 234, hex: "1C1C1C", name: "Near Black 2"),
+        PaletteColor(index: 235, hex: "262626", name: "Near Black 3"),
+        PaletteColor(index: 236, hex: "303030", name: "Dark Gray 1"),
+        PaletteColor(index: 237, hex: "3A3A3A", name: "Dark Gray 2"),
+        PaletteColor(index: 238, hex: "444444", name: "Dark Gray 3"),
+        PaletteColor(index: 239, hex: "4E4E4E", name: "Dark Gray 4"),
+        PaletteColor(index: 240, hex: "585858", name: "Gray 1"),
+        PaletteColor(index: 241, hex: "626262", name: "Gray 3"),
+        PaletteColor(index: 242, hex: "6C6C6C", name: "Gray 4"),
+        PaletteColor(index: 243, hex: "767676", name: "Gray 5"),
+        PaletteColor(index: 244, hex: "808080", name: "Gray 7"),
+        PaletteColor(index: 245, hex: "8A8A8A", name: "Gray 9"),
+        PaletteColor(index: 246, hex: "949494", name: "Gray 10"),
+        PaletteColor(index: 247, hex: "9E9E9E", name: "Light Gray 1"),
+        PaletteColor(index: 248, hex: "A8A8A8", name: "Light Gray 2"),
+        PaletteColor(index: 249, hex: "B2B2B2", name: "Light Gray 4"),
+        PaletteColor(index: 250, hex: "BCBCBC", name: "Light Gray 5"),
+        PaletteColor(index: 251, hex: "C6C6C6", name: "Light Gray 7"),
+        PaletteColor(index: 252, hex: "D0D0D0", name: "Light Gray 8"),
+        PaletteColor(index: 253, hex: "DADADA", name: "Off White 1"),
+        PaletteColor(index: 254, hex: "E4E4E4", name: "Off White 2"),
+        PaletteColor(index: 255, hex: "EEEEEE", name: "Off White 3"),
+    ]
+}
+
+// MARK: - Active palette (read by RubiksColor and the classifier)
+
+enum ActivePalette {
+    static var useCustom = false
+
+    /// Exactly six colors. Index matches `RubiksColor.rawValue`.
+    static var slots: [PaletteColor] = PaletteLibrary.standardSix {
+        didSet { labs = slots.map { ActivePalette.lab($0.rgb.r, $0.rgb.g, $0.rgb.b) } }
+    }
+
+    private static var labs: [(Double, Double, Double)] =
+        PaletteLibrary.standardSix.map { ActivePalette.lab($0.rgb.r, $0.rgb.g, $0.rgb.b) }
+
+    static func rgb(for color: RubiksColor) -> (r: Double, g: Double, b: Double) {
+        let i = min(max(color.rawValue, 0), slots.count - 1)
+        return slots[i].rgb
+    }
+
+    /// Nearest of the six chosen colors (perceptual Lab distance).
+    /// Near-white source pixels always become the background slot (slot 1).
+    static func nearest(r: Double, g: Double, b: Double) -> RubiksColor {
+        let lum = 0.299 * r + 0.587 * g + 0.114 * b
+        let chroma = max(r, max(g, b)) - min(r, min(g, b))
+        if lum > 235 && chroma < 24 { return .white }
+
+        let t = ActivePalette.lab(r, g, b)
+        var best = 0
+        var bestDist = Double.greatestFiniteMagnitude
+        for (i, l) in labs.enumerated() {
+            let dl = t.0 - l.0
+            let da = t.1 - l.1
+            let db = t.2 - l.2
+            let d = dl * dl + da * da + db * db
+            if d < bestDist {
+                bestDist = d
+                best = i
+            }
+        }
+        return RubiksColor(rawValue: best) ?? .white
+    }
+
+    private static func lab(_ r: Double, _ g: Double, _ b: Double) -> (Double, Double, Double) {
+        func lin(_ v: Double) -> Double {
+            let c = v / 255.0
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        func f(_ t: Double) -> Double {
+            t > 0.008856 ? cbrt(t) : 7.787 * t + 16.0 / 116.0
+        }
+        let rr = lin(r)
+        let gg = lin(g)
+        let bb = lin(b)
+        let x = (0.4124 * rr + 0.3576 * gg + 0.1805 * bb) / 0.95047
+        let y = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb
+        let z = (0.0193 * rr + 0.1192 * gg + 0.9505 * bb) / 1.08883
+        let fx = f(x)
+        let fy = f(y)
+        let fz = f(z)
+        return (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
+    }
+}
+
+// MARK: - Searchable color picker (all 256 colors)
+
+struct PaletteColorPicker: View {
+    let slotTitle: String
+    let onSelect: (PaletteColor) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    var body: some View {
+        let results = PaletteLibrary.search(query)
+
+        NavigationStack {
+            List(results) { c in
+                Button {
+                    onSelect(c)
+                    dismiss()
+                } label: {
+                    HStack(spacing: 12) {
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(c.color)
+                            .frame(width: 34, height: 34)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(Color.secondary.opacity(0.4), lineWidth: 1)
+                            )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(c.name)
+                                .foregroundColor(.primary)
+                            Text("#\(c.hex)  ·  \(c.index)")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
+            .searchable(
+                text: $query,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "Search name or hex code"
+            )
+            .overlay {
+                if results.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                }
+            }
+            .navigationTitle(slotTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Toggle + six slots (drop this into ContentView)
+
+struct CustomPaletteSection: View {
+    var onChange: () -> Void
+
+    @State private var useCustom = false
+    @State private var slots: [PaletteColor] = PaletteLibrary.standardSix
+    @State private var editingSlot: Int?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("Custom palette", isOn: $useCustom)
+                .font(.headline)
+
+            if useCustom {
+                Text("Pick the six colors your cubes use. Slot 1 is the background (blank) color.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                ForEach(0..<6, id: \.self) { i in
+                    Button {
+                        editingSlot = i
+                    } label: {
+                        HStack(spacing: 12) {
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(slots[i].color)
+                                .frame(width: 34, height: 34)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .stroke(Color.secondary.opacity(0.4), lineWidth: 1)
+                                )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Slot \(i + 1)\(i == 0 ? " (background)" : "")")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                Text("\(slots[i].name)  ·  #\(slots[i].hex)")
+                                    .foregroundColor(.primary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.up.chevron.down")
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button("Reset to standard cube colors") {
+                    slots = PaletteLibrary.standardSix
+                }
+                .font(.footnote)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(12)
+        .onChange(of: useCustom) { _, _ in apply() }
+        .onChange(of: slots) { _, _ in apply() }
+        .sheet(isPresented: Binding(
+            get: { editingSlot != nil },
+            set: { if !$0 { editingSlot = nil } }
+        )) {
+            let i = editingSlot ?? 0
+            PaletteColorPicker(slotTitle: "Slot \(i + 1)") { picked in
+                slots[i] = picked
+            }
+        }
+    }
+
+    private func apply() {
+        ActivePalette.slots = slots
+        ActivePalette.useCustom = useCustom
+        onChange()
+    }
+}
+

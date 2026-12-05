@@ -13,7 +13,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nicky.rubiksmosaic
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: "Cube Mosaic"
+        INFOPLIST_KEY_CFBundleDisplayName: "Mosaic Maker"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: true
         INFOPLIST_KEY_UILaunchScreen_Generation: true
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Select photos to convert into a 30x30 Rubik's cube mosaic."

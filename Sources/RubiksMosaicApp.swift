@@ -2091,10 +2091,10 @@ struct FreeDrawView: View {
     }
 
     private func sizeButton(_ n: Int, label: String) -> some View {
-        let active = (tool == .pen || tool == .eraser) && brushSize == n
+        let active = tool == .pen && brushSize == n
         return toolButton(label, selected: active, action: {
             brushSize = n
-            if tool != .eraser { tool = .pen }
+            tool = .pen
         }) {
             RoundedRectangle(cornerRadius: 1)
                 .frame(width: CGFloat(n) * 6, height: CGFloat(n) * 6)

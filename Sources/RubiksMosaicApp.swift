@@ -1448,7 +1448,12 @@ struct ShareSheet: UIViewControllerRepresentable {
 struct RubiksMosaicApp: App {
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            TabView {
+                ContentView()
+                    .tabItem { Label("Mosaic", systemImage: "square.grid.3x3.fill") }
+                FreeDrawView()
+                    .tabItem { Label("Free Draw", systemImage: "pencil") }
+            }
         }
     }
 }
@@ -1500,264 +1505,72 @@ enum PaletteLibrary {
         }
     }
 
-    /// The standard 256-color palette with generated names.
-    static let xterm256: [PaletteColor] = [
-        PaletteColor(index: 0, hex: "000000", name: "Black 1"),
-        PaletteColor(index: 1, hex: "800000", name: "Maroon 1"),
-        PaletteColor(index: 2, hex: "008000", name: "Dark Green 1"),
-        PaletteColor(index: 3, hex: "808000", name: "Olive 2"),
-        PaletteColor(index: 4, hex: "000080", name: "Dark Blue 1"),
-        PaletteColor(index: 5, hex: "800080", name: "Dark Magenta 2"),
-        PaletteColor(index: 6, hex: "008080", name: "Dark Cyan 1"),
-        PaletteColor(index: 7, hex: "C0C0C0", name: "Light Gray 6"),
-        PaletteColor(index: 8, hex: "808080", name: "Gray 6"),
-        PaletteColor(index: 9, hex: "FF0000", name: "Vivid Red 2"),
-        PaletteColor(index: 10, hex: "00FF00", name: "Vivid Green 2"),
-        PaletteColor(index: 11, hex: "FFFF00", name: "Vivid Yellow 2"),
-        PaletteColor(index: 12, hex: "0000FF", name: "Vivid Blue 2"),
-        PaletteColor(index: 13, hex: "FF00FF", name: "Vivid Magenta 5"),
-        PaletteColor(index: 14, hex: "00FFFF", name: "Vivid Cyan 4"),
-        PaletteColor(index: 15, hex: "FFFFFF", name: "White 1"),
-        PaletteColor(index: 16, hex: "000000", name: "Black 2"),
-        PaletteColor(index: 17, hex: "00005F", name: "Very Dark Blue"),
-        PaletteColor(index: 18, hex: "000087", name: "Dark Blue 2"),
-        PaletteColor(index: 19, hex: "0000AF", name: "Dark Blue 3"),
-        PaletteColor(index: 20, hex: "0000D7", name: "Vivid Blue 1"),
-        PaletteColor(index: 21, hex: "0000FF", name: "Vivid Blue 3"),
-        PaletteColor(index: 22, hex: "005F00", name: "Very Dark Green"),
-        PaletteColor(index: 23, hex: "005F5F", name: "Very Dark Cyan"),
-        PaletteColor(index: 24, hex: "005F87", name: "Dark Sky Blue 1"),
-        PaletteColor(index: 25, hex: "005FAF", name: "Dark Sky Blue 2"),
-        PaletteColor(index: 26, hex: "005FD7", name: "Vivid Sky Blue 1"),
-        PaletteColor(index: 27, hex: "005FFF", name: "Vivid Blue 4"),
-        PaletteColor(index: 28, hex: "008700", name: "Dark Green 2"),
-        PaletteColor(index: 29, hex: "00875F", name: "Dark Teal 1"),
-        PaletteColor(index: 30, hex: "008787", name: "Dark Cyan 2"),
-        PaletteColor(index: 31, hex: "0087AF", name: "Dark Cyan 3"),
-        PaletteColor(index: 32, hex: "0087D7", name: "Vivid Sky Blue 2"),
-        PaletteColor(index: 33, hex: "0087FF", name: "Vivid Sky Blue 3"),
-        PaletteColor(index: 34, hex: "00AF00", name: "Dark Green 3"),
-        PaletteColor(index: 35, hex: "00AF5F", name: "Dark Teal 2"),
-        PaletteColor(index: 36, hex: "00AF87", name: "Dark Teal 3"),
-        PaletteColor(index: 37, hex: "00AFAF", name: "Dark Cyan 4"),
-        PaletteColor(index: 38, hex: "00AFD7", name: "Vivid Cyan 1"),
-        PaletteColor(index: 39, hex: "00AFFF", name: "Vivid Sky Blue 4"),
-        PaletteColor(index: 40, hex: "00D700", name: "Vivid Green 1"),
-        PaletteColor(index: 41, hex: "00D75F", name: "Vivid Green 4"),
-        PaletteColor(index: 42, hex: "00D787", name: "Vivid Teal 1"),
-        PaletteColor(index: 43, hex: "00D7AF", name: "Vivid Teal 2"),
-        PaletteColor(index: 44, hex: "00D7D7", name: "Vivid Cyan 2"),
-        PaletteColor(index: 45, hex: "00D7FF", name: "Vivid Cyan 3"),
-        PaletteColor(index: 46, hex: "00FF00", name: "Vivid Green 3"),
-        PaletteColor(index: 47, hex: "00FF5F", name: "Vivid Green 6"),
-        PaletteColor(index: 48, hex: "00FF87", name: "Vivid Teal 3"),
-        PaletteColor(index: 49, hex: "00FFAF", name: "Vivid Teal 4"),
-        PaletteColor(index: 50, hex: "00FFD7", name: "Vivid Teal 5"),
-        PaletteColor(index: 51, hex: "00FFFF", name: "Vivid Cyan 5"),
-        PaletteColor(index: 52, hex: "5F0000", name: "Very Dark Maroon"),
-        PaletteColor(index: 53, hex: "5F005F", name: "Very Dark Magenta"),
-        PaletteColor(index: 54, hex: "5F0087", name: "Dark Purple 1"),
-        PaletteColor(index: 55, hex: "5F00AF", name: "Dark Indigo"),
-        PaletteColor(index: 56, hex: "5F00D7", name: "Vivid Indigo 1"),
-        PaletteColor(index: 57, hex: "5F00FF", name: "Vivid Indigo 2"),
-        PaletteColor(index: 58, hex: "5F5F00", name: "Very Dark Olive"),
-        PaletteColor(index: 59, hex: "5F5F5F", name: "Gray 2"),
-        PaletteColor(index: 60, hex: "5F5F87", name: "Muted Blue 1"),
-        PaletteColor(index: 61, hex: "5F5FAF", name: "Muted Blue 2"),
-        PaletteColor(index: 62, hex: "5F5FD7", name: "Blue 1"),
-        PaletteColor(index: 63, hex: "5F5FFF", name: "Light Blue 1"),
-        PaletteColor(index: 64, hex: "5F8700", name: "Dark Lime 1"),
-        PaletteColor(index: 65, hex: "5F875F", name: "Muted Green 1"),
-        PaletteColor(index: 66, hex: "5F8787", name: "Muted Cyan 1"),
-        PaletteColor(index: 67, hex: "5F87AF", name: "Muted Sky Blue"),
-        PaletteColor(index: 68, hex: "5F87D7", name: "Blue 2"),
-        PaletteColor(index: 69, hex: "5F87FF", name: "Light Blue 2"),
-        PaletteColor(index: 70, hex: "5FAF00", name: "Dark Lime 2"),
-        PaletteColor(index: 71, hex: "5FAF5F", name: "Muted Green 2"),
-        PaletteColor(index: 72, hex: "5FAF87", name: "Muted Teal"),
-        PaletteColor(index: 73, hex: "5FAFAF", name: "Muted Cyan 2"),
-        PaletteColor(index: 74, hex: "5FAFD7", name: "Sky Blue"),
-        PaletteColor(index: 75, hex: "5FAFFF", name: "Light Sky Blue 1"),
-        PaletteColor(index: 76, hex: "5FD700", name: "Vivid Green 5"),
-        PaletteColor(index: 77, hex: "5FD75F", name: "Green 1"),
-        PaletteColor(index: 78, hex: "5FD787", name: "Green 2"),
-        PaletteColor(index: 79, hex: "5FD7AF", name: "Teal"),
-        PaletteColor(index: 80, hex: "5FD7D7", name: "Cyan"),
-        PaletteColor(index: 81, hex: "5FD7FF", name: "Light Sky Blue 3"),
-        PaletteColor(index: 82, hex: "5FFF00", name: "Vivid Green 7"),
-        PaletteColor(index: 83, hex: "5FFF5F", name: "Light Green 1"),
-        PaletteColor(index: 84, hex: "5FFF87", name: "Light Green 2"),
-        PaletteColor(index: 85, hex: "5FFFAF", name: "Light Teal 1"),
-        PaletteColor(index: 86, hex: "5FFFD7", name: "Light Teal 3"),
-        PaletteColor(index: 87, hex: "5FFFFF", name: "Light Cyan 2"),
-        PaletteColor(index: 88, hex: "870000", name: "Maroon 2"),
-        PaletteColor(index: 89, hex: "87005F", name: "Dark Magenta 1"),
-        PaletteColor(index: 90, hex: "870087", name: "Dark Magenta 3"),
-        PaletteColor(index: 91, hex: "8700AF", name: "Dark Purple 2"),
-        PaletteColor(index: 92, hex: "8700D7", name: "Vivid Purple 1"),
-        PaletteColor(index: 93, hex: "8700FF", name: "Vivid Indigo 3"),
-        PaletteColor(index: 94, hex: "875F00", name: "Olive 1"),
-        PaletteColor(index: 95, hex: "875F5F", name: "Muted Red 1"),
-        PaletteColor(index: 96, hex: "875F87", name: "Muted Magenta 1"),
-        PaletteColor(index: 97, hex: "875FAF", name: "Muted Indigo"),
-        PaletteColor(index: 98, hex: "875FD7", name: "Indigo"),
-        PaletteColor(index: 99, hex: "875FFF", name: "Light Indigo 1"),
-        PaletteColor(index: 100, hex: "878700", name: "Olive 3"),
-        PaletteColor(index: 101, hex: "87875F", name: "Muted Yellow 1"),
-        PaletteColor(index: 102, hex: "878787", name: "Gray 8"),
-        PaletteColor(index: 103, hex: "8787AF", name: "Muted Blue 3"),
-        PaletteColor(index: 104, hex: "8787D7", name: "Light Blue 3"),
-        PaletteColor(index: 105, hex: "8787FF", name: "Light Blue 4"),
-        PaletteColor(index: 106, hex: "87AF00", name: "Dark Lime 3"),
-        PaletteColor(index: 107, hex: "87AF5F", name: "Muted Green 3"),
-        PaletteColor(index: 108, hex: "87AF87", name: "Muted Green 4"),
-        PaletteColor(index: 109, hex: "87AFAF", name: "Muted Cyan 3"),
-        PaletteColor(index: 110, hex: "87AFD7", name: "Light Sky Blue 2"),
-        PaletteColor(index: 111, hex: "87AFFF", name: "Light Blue 5"),
-        PaletteColor(index: 112, hex: "87D700", name: "Vivid Lime 1"),
-        PaletteColor(index: 113, hex: "87D75F", name: "Green 3"),
-        PaletteColor(index: 114, hex: "87D787", name: "Light Green 3"),
-        PaletteColor(index: 115, hex: "87D7AF", name: "Light Teal 2"),
-        PaletteColor(index: 116, hex: "87D7D7", name: "Light Cyan 1"),
-        PaletteColor(index: 117, hex: "87D7FF", name: "Light Sky Blue 4"),
-        PaletteColor(index: 118, hex: "87FF00", name: "Vivid Lime 2"),
-        PaletteColor(index: 119, hex: "87FF5F", name: "Light Green 4"),
-        PaletteColor(index: 120, hex: "87FF87", name: "Light Green 5"),
-        PaletteColor(index: 121, hex: "87FFAF", name: "Light Green 8"),
-        PaletteColor(index: 122, hex: "87FFD7", name: "Light Teal 4"),
-        PaletteColor(index: 123, hex: "87FFFF", name: "Light Cyan 4"),
-        PaletteColor(index: 124, hex: "AF0000", name: "Dark Red"),
-        PaletteColor(index: 125, hex: "AF005F", name: "Dark Rose"),
-        PaletteColor(index: 126, hex: "AF0087", name: "Dark Magenta 4"),
-        PaletteColor(index: 127, hex: "AF00AF", name: "Dark Magenta 5"),
-        PaletteColor(index: 128, hex: "AF00D7", name: "Vivid Purple 2"),
-        PaletteColor(index: 129, hex: "AF00FF", name: "Vivid Purple 3"),
-        PaletteColor(index: 130, hex: "AF5F00", name: "Brown"),
-        PaletteColor(index: 131, hex: "AF5F5F", name: "Muted Red 2"),
-        PaletteColor(index: 132, hex: "AF5F87", name: "Muted Pink"),
-        PaletteColor(index: 133, hex: "AF5FAF", name: "Muted Magenta 2"),
-        PaletteColor(index: 134, hex: "AF5FD7", name: "Purple"),
-        PaletteColor(index: 135, hex: "AF5FFF", name: "Light Indigo 2"),
-        PaletteColor(index: 136, hex: "AF8700", name: "Olive 4"),
-        PaletteColor(index: 137, hex: "AF875F", name: "Muted Orange"),
-        PaletteColor(index: 138, hex: "AF8787", name: "Muted Red 3"),
-        PaletteColor(index: 139, hex: "AF87AF", name: "Muted Magenta 3"),
-        PaletteColor(index: 140, hex: "AF87D7", name: "Light Indigo 3"),
-        PaletteColor(index: 141, hex: "AF87FF", name: "Light Indigo 4"),
-        PaletteColor(index: 142, hex: "AFAF00", name: "Olive 5"),
-        PaletteColor(index: 143, hex: "AFAF5F", name: "Muted Yellow 2"),
-        PaletteColor(index: 144, hex: "AFAF87", name: "Muted Yellow 3"),
-        PaletteColor(index: 145, hex: "AFAFAF", name: "Light Gray 3"),
-        PaletteColor(index: 146, hex: "AFAFD7", name: "Light Blue 6"),
-        PaletteColor(index: 147, hex: "AFAFFF", name: "Pale Blue 1"),
-        PaletteColor(index: 148, hex: "AFD700", name: "Vivid Lime 3"),
-        PaletteColor(index: 149, hex: "AFD75F", name: "Lime"),
-        PaletteColor(index: 150, hex: "AFD787", name: "Light Green 6"),
-        PaletteColor(index: 151, hex: "AFD7AF", name: "Light Green 9"),
-        PaletteColor(index: 152, hex: "AFD7D7", name: "Light Cyan 3"),
-        PaletteColor(index: 153, hex: "AFD7FF", name: "Pale Sky Blue"),
-        PaletteColor(index: 154, hex: "AFFF00", name: "Vivid Lime 4"),
-        PaletteColor(index: 155, hex: "AFFF5F", name: "Light Green 7"),
-        PaletteColor(index: 156, hex: "AFFF87", name: "Light Green 10"),
-        PaletteColor(index: 157, hex: "AFFFAF", name: "Pale Green 1"),
-        PaletteColor(index: 158, hex: "AFFFD7", name: "Pale Teal"),
-        PaletteColor(index: 159, hex: "AFFFFF", name: "Pale Cyan 1"),
-        PaletteColor(index: 160, hex: "D70000", name: "Vivid Red 1"),
-        PaletteColor(index: 161, hex: "D7005F", name: "Vivid Rose 1"),
-        PaletteColor(index: 162, hex: "D70087", name: "Vivid Rose 2"),
-        PaletteColor(index: 163, hex: "D700AF", name: "Vivid Magenta 1"),
-        PaletteColor(index: 164, hex: "D700D7", name: "Vivid Magenta 2"),
-        PaletteColor(index: 165, hex: "D700FF", name: "Vivid Purple 4"),
-        PaletteColor(index: 166, hex: "D75F00", name: "Vivid Orange 1"),
-        PaletteColor(index: 167, hex: "D75F5F", name: "Red"),
-        PaletteColor(index: 168, hex: "D75F87", name: "Pink 1"),
-        PaletteColor(index: 169, hex: "D75FAF", name: "Pink 2"),
-        PaletteColor(index: 170, hex: "D75FD7", name: "Magenta"),
-        PaletteColor(index: 171, hex: "D75FFF", name: "Light Purple 1"),
-        PaletteColor(index: 172, hex: "D78700", name: "Vivid Orange 2"),
-        PaletteColor(index: 173, hex: "D7875F", name: "Orange"),
-        PaletteColor(index: 174, hex: "D78787", name: "Light Red 2"),
-        PaletteColor(index: 175, hex: "D787AF", name: "Light Pink 1"),
-        PaletteColor(index: 176, hex: "D787D7", name: "Light Magenta 1"),
-        PaletteColor(index: 177, hex: "D787FF", name: "Light Purple 2"),
-        PaletteColor(index: 178, hex: "D7AF00", name: "Vivid Gold 1"),
-        PaletteColor(index: 179, hex: "D7AF5F", name: "Gold"),
-        PaletteColor(index: 180, hex: "D7AF87", name: "Light Orange 2"),
-        PaletteColor(index: 181, hex: "D7AFAF", name: "Light Red 5"),
-        PaletteColor(index: 182, hex: "D7AFD7", name: "Light Magenta 3"),
-        PaletteColor(index: 183, hex: "D7AFFF", name: "Pale Indigo"),
-        PaletteColor(index: 184, hex: "D7D700", name: "Vivid Yellow 1"),
-        PaletteColor(index: 185, hex: "D7D75F", name: "Yellow"),
-        PaletteColor(index: 186, hex: "D7D787", name: "Light Yellow 1"),
-        PaletteColor(index: 187, hex: "D7D7AF", name: "Light Yellow 2"),
-        PaletteColor(index: 188, hex: "D7D7D7", name: "Light Gray 9"),
-        PaletteColor(index: 189, hex: "D7D7FF", name: "Pale Blue 2"),
-        PaletteColor(index: 190, hex: "D7FF00", name: "Vivid Lime 5"),
-        PaletteColor(index: 191, hex: "D7FF5F", name: "Light Lime 1"),
-        PaletteColor(index: 192, hex: "D7FF87", name: "Light Lime 2"),
-        PaletteColor(index: 193, hex: "D7FFAF", name: "Pale Green 2"),
-        PaletteColor(index: 194, hex: "D7FFD7", name: "Pale Green 3"),
-        PaletteColor(index: 195, hex: "D7FFFF", name: "Pale Cyan 2"),
-        PaletteColor(index: 196, hex: "FF0000", name: "Vivid Red 3"),
-        PaletteColor(index: 197, hex: "FF005F", name: "Vivid Pink 1"),
-        PaletteColor(index: 198, hex: "FF0087", name: "Vivid Pink 2"),
-        PaletteColor(index: 199, hex: "FF00AF", name: "Vivid Magenta 3"),
-        PaletteColor(index: 200, hex: "FF00D7", name: "Vivid Magenta 4"),
-        PaletteColor(index: 201, hex: "FF00FF", name: "Vivid Magenta 6"),
-        PaletteColor(index: 202, hex: "FF5F00", name: "Vivid Orange 3"),
-        PaletteColor(index: 203, hex: "FF5F5F", name: "Light Red 1"),
-        PaletteColor(index: 204, hex: "FF5F87", name: "Light Red 3"),
-        PaletteColor(index: 205, hex: "FF5FAF", name: "Light Pink 2"),
-        PaletteColor(index: 206, hex: "FF5FD7", name: "Light Magenta 2"),
-        PaletteColor(index: 207, hex: "FF5FFF", name: "Light Magenta 4"),
-        PaletteColor(index: 208, hex: "FF8700", name: "Vivid Orange 4"),
-        PaletteColor(index: 209, hex: "FF875F", name: "Light Orange 1"),
-        PaletteColor(index: 210, hex: "FF8787", name: "Light Red 4"),
-        PaletteColor(index: 211, hex: "FF87AF", name: "Light Pink 3"),
-        PaletteColor(index: 212, hex: "FF87D7", name: "Light Pink 4"),
-        PaletteColor(index: 213, hex: "FF87FF", name: "Light Magenta 5"),
-        PaletteColor(index: 214, hex: "FFAF00", name: "Vivid Gold 2"),
-        PaletteColor(index: 215, hex: "FFAF5F", name: "Light Orange 3"),
-        PaletteColor(index: 216, hex: "FFAF87", name: "Light Orange 4"),
-        PaletteColor(index: 217, hex: "FFAFAF", name: "Pale Red 1"),
-        PaletteColor(index: 218, hex: "FFAFD7", name: "Pale Pink"),
-        PaletteColor(index: 219, hex: "FFAFFF", name: "Pale Magenta 1"),
-        PaletteColor(index: 220, hex: "FFD700", name: "Vivid Gold 3"),
-        PaletteColor(index: 221, hex: "FFD75F", name: "Light Gold 1"),
-        PaletteColor(index: 222, hex: "FFD787", name: "Light Gold 2"),
-        PaletteColor(index: 223, hex: "FFD7AF", name: "Pale Orange"),
-        PaletteColor(index: 224, hex: "FFD7D7", name: "Pale Red 2"),
-        PaletteColor(index: 225, hex: "FFD7FF", name: "Pale Magenta 2"),
-        PaletteColor(index: 226, hex: "FFFF00", name: "Vivid Yellow 3"),
-        PaletteColor(index: 227, hex: "FFFF5F", name: "Light Yellow 3"),
-        PaletteColor(index: 228, hex: "FFFF87", name: "Light Yellow 4"),
-        PaletteColor(index: 229, hex: "FFFFAF", name: "Pale Yellow 1"),
-        PaletteColor(index: 230, hex: "FFFFD7", name: "Pale Yellow 2"),
-        PaletteColor(index: 231, hex: "FFFFFF", name: "White 2"),
-        PaletteColor(index: 232, hex: "080808", name: "Black 3"),
-        PaletteColor(index: 233, hex: "121212", name: "Near Black 1"),
-        PaletteColor(index: 234, hex: "1C1C1C", name: "Near Black 2"),
-        PaletteColor(index: 235, hex: "262626", name: "Near Black 3"),
-        PaletteColor(index: 236, hex: "303030", name: "Dark Gray 1"),
-        PaletteColor(index: 237, hex: "3A3A3A", name: "Dark Gray 2"),
-        PaletteColor(index: 238, hex: "444444", name: "Dark Gray 3"),
-        PaletteColor(index: 239, hex: "4E4E4E", name: "Dark Gray 4"),
-        PaletteColor(index: 240, hex: "585858", name: "Gray 1"),
-        PaletteColor(index: 241, hex: "626262", name: "Gray 3"),
-        PaletteColor(index: 242, hex: "6C6C6C", name: "Gray 4"),
-        PaletteColor(index: 243, hex: "767676", name: "Gray 5"),
-        PaletteColor(index: 244, hex: "808080", name: "Gray 7"),
-        PaletteColor(index: 245, hex: "8A8A8A", name: "Gray 9"),
-        PaletteColor(index: 246, hex: "949494", name: "Gray 10"),
-        PaletteColor(index: 247, hex: "9E9E9E", name: "Light Gray 1"),
-        PaletteColor(index: 248, hex: "A8A8A8", name: "Light Gray 2"),
-        PaletteColor(index: 249, hex: "B2B2B2", name: "Light Gray 4"),
-        PaletteColor(index: 250, hex: "BCBCBC", name: "Light Gray 5"),
-        PaletteColor(index: 251, hex: "C6C6C6", name: "Light Gray 7"),
-        PaletteColor(index: 252, hex: "D0D0D0", name: "Light Gray 8"),
-        PaletteColor(index: 253, hex: "DADADA", name: "Off White 1"),
-        PaletteColor(index: 254, hex: "E4E4E4", name: "Off White 2"),
-        PaletteColor(index: 255, hex: "EEEEEE", name: "Off White 3"),
+    /// The standard 256-color palette. Hex values follow the xterm rules
+    /// (16 system colors, a 6x6x6 color cube, then 24 grays); names are listed below.
+    static let xterm256: [PaletteColor] = xtermNames.enumerated().map { i, name in
+        PaletteColor(index: i, hex: xtermHex(i), name: name)
+    }
+
+    private static func xtermHex(_ i: Int) -> String {
+        let system = [
+            "000000", "800000", "008000", "808000", "000080", "800080", "008080", "C0C0C0",
+            "808080", "FF0000", "00FF00", "FFFF00", "0000FF", "FF00FF", "00FFFF", "FFFFFF"
+        ]
+        if i < 16 { return system[i] }
+        if i < 232 {
+            let n = i - 16
+            let levels = [0, 95, 135, 175, 215, 255]
+            return String(format: "%02X%02X%02X", levels[n / 36], levels[(n / 6) % 6], levels[n % 6])
+        }
+        let g = 8 + 10 * (i - 232)
+        return String(format: "%02X%02X%02X", g, g, g)
+    }
+
+    private static let xtermNames: [String] = [
+        // 0-15: system colors
+        "Black 1", "Maroon 1", "Dark Green 1", "Olive 2", "Dark Blue 1", "Dark Magenta 2", "Dark Cyan 1", "Light Gray 6",
+        "Gray 6", "Vivid Red 2", "Vivid Green 2", "Vivid Yellow 2", "Vivid Blue 2", "Vivid Magenta 5", "Vivid Cyan 4", "White 1",
+        // 16-231: color cube
+        "Black 2", "Very Dark Blue", "Dark Blue 2", "Dark Blue 3", "Vivid Blue 1", "Vivid Blue 3",
+        "Very Dark Green", "Very Dark Cyan", "Dark Sky Blue 1", "Dark Sky Blue 2", "Vivid Sky Blue 1", "Vivid Blue 4",
+        "Dark Green 2", "Dark Teal 1", "Dark Cyan 2", "Dark Cyan 3", "Vivid Sky Blue 2", "Vivid Sky Blue 3",
+        "Dark Green 3", "Dark Teal 2", "Dark Teal 3", "Dark Cyan 4", "Vivid Cyan 1", "Vivid Sky Blue 4",
+        "Vivid Green 1", "Vivid Green 4", "Vivid Teal 1", "Vivid Teal 2", "Vivid Cyan 2", "Vivid Cyan 3",
+        "Vivid Green 3", "Vivid Green 6", "Vivid Teal 3", "Vivid Teal 4", "Vivid Teal 5", "Vivid Cyan 5",
+        "Very Dark Maroon", "Very Dark Magenta", "Dark Purple 1", "Dark Indigo", "Vivid Indigo 1", "Vivid Indigo 2",
+        "Very Dark Olive", "Gray 2", "Muted Blue 1", "Muted Blue 2", "Blue 1", "Light Blue 1",
+        "Dark Lime 1", "Muted Green 1", "Muted Cyan 1", "Muted Sky Blue", "Blue 2", "Light Blue 2",
+        "Dark Lime 2", "Muted Green 2", "Muted Teal", "Muted Cyan 2", "Sky Blue", "Light Sky Blue 1",
+        "Vivid Green 5", "Green 1", "Green 2", "Teal", "Cyan", "Light Sky Blue 3",
+        "Vivid Green 7", "Light Green 1", "Light Green 2", "Light Teal 1", "Light Teal 3", "Light Cyan 2",
+        "Maroon 2", "Dark Magenta 1", "Dark Magenta 3", "Dark Purple 2", "Vivid Purple 1", "Vivid Indigo 3",
+        "Olive 1", "Muted Red 1", "Muted Magenta 1", "Muted Indigo", "Indigo", "Light Indigo 1",
+        "Olive 3", "Muted Yellow 1", "Gray 8", "Muted Blue 3", "Light Blue 3", "Light Blue 4",
+        "Dark Lime 3", "Muted Green 3", "Muted Green 4", "Muted Cyan 3", "Light Sky Blue 2", "Light Blue 5",
+        "Vivid Lime 1", "Green 3", "Light Green 3", "Light Teal 2", "Light Cyan 1", "Light Sky Blue 4",
+        "Vivid Lime 2", "Light Green 4", "Light Green 5", "Light Green 8", "Light Teal 4", "Light Cyan 4",
+        "Dark Red", "Dark Rose", "Dark Magenta 4", "Dark Magenta 5", "Vivid Purple 2", "Vivid Purple 3",
+        "Brown", "Muted Red 2", "Muted Pink", "Muted Magenta 2", "Purple", "Light Indigo 2",
+        "Olive 4", "Muted Orange", "Muted Red 3", "Muted Magenta 3", "Light Indigo 3", "Light Indigo 4",
+        "Olive 5", "Muted Yellow 2", "Muted Yellow 3", "Light Gray 3", "Light Blue 6", "Pale Blue 1",
+        "Vivid Lime 3", "Lime", "Light Green 6", "Light Green 9", "Light Cyan 3", "Pale Sky Blue",
+        "Vivid Lime 4", "Light Green 7", "Light Green 10", "Pale Green 1", "Pale Teal", "Pale Cyan 1",
+        "Vivid Red 1", "Vivid Rose 1", "Vivid Rose 2", "Vivid Magenta 1", "Vivid Magenta 2", "Vivid Purple 4",
+        "Vivid Orange 1", "Red", "Pink 1", "Pink 2", "Magenta", "Light Purple 1",
+        "Vivid Orange 2", "Orange", "Light Red 2", "Light Pink 1", "Light Magenta 1", "Light Purple 2",
+        "Vivid Gold 1", "Gold", "Light Orange 2", "Light Red 5", "Light Magenta 3", "Pale Indigo",
+        "Vivid Yellow 1", "Yellow", "Light Yellow 1", "Light Yellow 2", "Light Gray 9", "Pale Blue 2",
+        "Vivid Lime 5", "Light Lime 1", "Light Lime 2", "Pale Green 2", "Pale Green 3", "Pale Cyan 2",
+        "Vivid Red 3", "Vivid Pink 1", "Vivid Pink 2", "Vivid Magenta 3", "Vivid Magenta 4", "Vivid Magenta 6",
+        "Vivid Orange 3", "Light Red 1", "Light Red 3", "Light Pink 2", "Light Magenta 2", "Light Magenta 4",
+        "Vivid Orange 4", "Light Orange 1", "Light Red 4", "Light Pink 3", "Light Pink 4", "Light Magenta 5",
+        "Vivid Gold 2", "Light Orange 3", "Light Orange 4", "Pale Red 1", "Pale Pink", "Pale Magenta 1",
+        "Vivid Gold 3", "Light Gold 1", "Light Gold 2", "Pale Orange", "Pale Red 2", "Pale Magenta 2",
+        "Vivid Yellow 3", "Light Yellow 3", "Light Yellow 4", "Pale Yellow 1", "Pale Yellow 2", "White 2",
+        // 232-255: grays
+        "Black 3", "Near Black 1", "Near Black 2", "Near Black 3", "Dark Gray 1", "Dark Gray 2", "Dark Gray 3", "Dark Gray 4",
+        "Gray 1", "Gray 3", "Gray 4", "Gray 5", "Gray 7", "Gray 9", "Gray 10", "Light Gray 1",
+        "Light Gray 2", "Light Gray 4", "Light Gray 5", "Light Gray 7", "Light Gray 8", "Off White 1", "Off White 2", "Off White 3"
     ]
 }
 
@@ -1987,3 +1800,640 @@ struct CustomPaletteSection: View {
     }
 }
 
+// MARK: - 4. Free Draw mode
+
+
+// MARK: - Free Draw models
+
+struct DrawSnapshot {
+    let rows: Int
+    let cols: Int
+    let cells: [Int]
+}
+
+struct CellRect: Equatable {
+    var minR: Int
+    var maxR: Int
+    var minC: Int
+    var maxC: Int
+}
+
+enum DrawTool {
+    case pen, eraser, select, bucket
+}
+
+enum DrawSheet: Identifiable {
+    case gridSize
+    case share
+    case swap(Int)
+
+    var id: String {
+        switch self {
+        case .gridSize: return "size"
+        case .share: return "share"
+        case .swap(let i): return "swap\(i)"
+        }
+    }
+}
+
+// MARK: - Grid size sheet
+
+struct GridSizeSheet: View {
+    @State private var rows: Int
+    @State private var cols: Int
+    let onApply: (Int, Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    init(rows: Int, cols: Int, onApply: @escaping (Int, Int) -> Void) {
+        _rows = State(initialValue: rows)
+        _cols = State(initialValue: cols)
+        self.onApply = onApply
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                NumberField(title: "Width (columns)", value: $cols, range: 2...100)
+                NumberField(title: "Height (rows)", value: $rows, range: 2...100)
+
+                HStack(spacing: 8) {
+                    ForEach([16, 30, 48, 64], id: \.self) { n in
+                        Button("\(n)×\(n)") {
+                            rows = n
+                            cols = n
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+
+                Text("Making the grid smaller crops the drawing from the right and bottom. You can undo a resize.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                Button {
+                    onApply(rows, cols)
+                    dismiss()
+                } label: {
+                    Text("Apply \(cols)×\(rows)")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+
+                Spacer(minLength: 0)
+            }
+            .padding()
+            .navigationTitle("Grid Size")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+// MARK: - Free Draw screen
+
+struct FreeDrawView: View {
+    static let emptyCell = -1
+
+    // Canvas
+    @State private var rows = 30
+    @State private var cols = 30
+    @State private var cells: [Int] = Array(repeating: -1, count: 30 * 30)
+    @State private var undoStack: [DrawSnapshot] = []
+    @State private var redoStack: [DrawSnapshot] = []
+
+    // Tools
+    @State private var tool: DrawTool = .pen
+    @State private var brushSize = 1
+    @State private var selection: CellRect?
+
+    // Palette (six hot-bar slots, each swappable with any of the 256 colors)
+    @State private var hotbar: [PaletteColor] = PaletteLibrary.standardSix
+    @State private var selectedSlot = 1
+
+    // Gesture bookkeeping
+    @State private var dragging = false
+    @State private var lastCell: (Int, Int)?
+    @State private var selAnchor: (Int, Int)?
+
+    // Sheets / export
+    @State private var sheet: DrawSheet?
+    @State private var exportURL: URL?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 10) {
+                canvasArea
+
+                if let s = selection {
+                    selectionBar(s)
+                }
+
+                toolBar
+                hotBar
+            }
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+            .navigationTitle("Free Draw")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { undo() } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                    }
+                    .disabled(undoStack.isEmpty)
+
+                    Button { redo() } label: {
+                        Image(systemName: "arrow.uturn.forward")
+                    }
+                    .disabled(redoStack.isEmpty)
+
+                    Menu {
+                        Button("Grid Size…", systemImage: "square.grid.3x3") {
+                            sheet = .gridSize
+                        }
+                        Button("Export PNG", systemImage: "square.and.arrow.up") {
+                            exportPNG()
+                        }
+                        Button("Clear Canvas", systemImage: "trash", role: .destructive) {
+                            clearAll()
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                }
+            }
+            .onChange(of: tool) { _, newTool in
+                if newTool != .select { selection = nil }
+            }
+            .sheet(item: $sheet) { s in
+                switch s {
+                case .gridSize:
+                    GridSizeSheet(rows: rows, cols: cols) { r, c in
+                        resize(toRows: r, cols: c)
+                    }
+                case .share:
+                    ShareSheet(items: exportURL.map { [$0] } ?? [])
+                case .swap(let slot):
+                    PaletteColorPicker(slotTitle: "Replace Slot \(slot + 1)") { picked in
+                        hotbar[slot] = picked
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Canvas
+
+    private var canvasArea: some View {
+        GeometryReader { geo in
+            let cell = max(1, min(geo.size.width / CGFloat(cols), geo.size.height / CGFloat(rows)))
+            let w = cell * CGFloat(cols)
+            let h = cell * CGFloat(rows)
+
+            Canvas { ctx, _ in
+                ctx.fill(Path(CGRect(x: 0, y: 0, width: w, height: h)), with: .color(.white))
+
+                if cells.count == rows * cols {
+                    for r in 0..<rows {
+                        for c in 0..<cols {
+                            let v = cells[r * cols + c]
+                            if v != Self.emptyCell {
+                                let rect = CGRect(x: CGFloat(c) * cell, y: CGFloat(r) * cell, width: cell, height: cell)
+                                ctx.fill(Path(rect), with: .color(Self.color(v)))
+                            }
+                        }
+                    }
+                }
+
+                // Grid lines (every 10th line is heavier to help counting)
+                if cell >= 5 {
+                    var thin = Path()
+                    var thick = Path()
+                    for c in 0...cols {
+                        let x = CGFloat(c) * cell
+                        if c % 10 == 0 {
+                            thick.move(to: CGPoint(x: x, y: 0)); thick.addLine(to: CGPoint(x: x, y: h))
+                        } else {
+                            thin.move(to: CGPoint(x: x, y: 0)); thin.addLine(to: CGPoint(x: x, y: h))
+                        }
+                    }
+                    for r in 0...rows {
+                        let y = CGFloat(r) * cell
+                        if r % 10 == 0 {
+                            thick.move(to: CGPoint(x: 0, y: y)); thick.addLine(to: CGPoint(x: w, y: y))
+                        } else {
+                            thin.move(to: CGPoint(x: 0, y: y)); thin.addLine(to: CGPoint(x: w, y: y))
+                        }
+                    }
+                    ctx.stroke(thin, with: .color(.gray.opacity(0.35)), lineWidth: 0.5)
+                    ctx.stroke(thick, with: .color(.gray.opacity(0.8)), lineWidth: 1)
+                }
+
+                if let s = selection {
+                    let rect = CGRect(
+                        x: CGFloat(s.minC) * cell,
+                        y: CGFloat(s.minR) * cell,
+                        width: CGFloat(s.maxC - s.minC + 1) * cell,
+                        height: CGFloat(s.maxR - s.minR + 1) * cell
+                    )
+                    ctx.fill(Path(rect), with: .color(.accentColor.opacity(0.18)))
+                    ctx.stroke(
+                        Path(rect),
+                        with: .color(.accentColor),
+                        style: StrokeStyle(lineWidth: 2, dash: [6, 4])
+                    )
+                }
+
+                ctx.stroke(Path(CGRect(x: 0, y: 0, width: w, height: h)), with: .color(.black), lineWidth: 1.5)
+            }
+            .frame(width: w, height: h)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        handleDrag(value.location, cell: cell)
+                    }
+                    .onEnded { _ in
+                        dragging = false
+                        lastCell = nil
+                        selAnchor = nil
+                    }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: Tool bar
+
+    private var toolBar: some View {
+        HStack(spacing: 4) {
+            sizeButton(1, label: "1×1")
+            sizeButton(2, label: "2×2")
+            sizeButton(3, label: "3×3")
+
+            toolButton("Erase", selected: tool == .eraser, action: { tool = .eraser }) {
+                Image(systemName: "eraser")
+            }
+            toolButton("Select", selected: tool == .select, action: { tool = .select }) {
+                Image(systemName: "rectangle.dashed")
+            }
+            toolButton("Bucket", selected: tool == .bucket, action: { tool = .bucket }) {
+                Image(systemName: "drop.fill")
+            }
+        }
+    }
+
+    private func sizeButton(_ n: Int, label: String) -> some View {
+        let active = (tool == .pen || tool == .eraser) && brushSize == n
+        return toolButton(label, selected: active, action: {
+            brushSize = n
+            if tool != .eraser { tool = .pen }
+        }) {
+            RoundedRectangle(cornerRadius: 1)
+                .frame(width: CGFloat(n) * 6, height: CGFloat(n) * 6)
+        }
+    }
+
+    private func toolButton<Icon: View>(
+        _ title: String,
+        selected: Bool,
+        action: @escaping () -> Void,
+        @ViewBuilder icon: () -> Icon
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                icon()
+                    .frame(width: 26, height: 26)
+                Text(title)
+                    .font(.caption2)
+            }
+            .foregroundColor(.primary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .background(selected ? Color.accentColor.opacity(0.18) : Color(.secondarySystemBackground))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+            )
+            .cornerRadius(8)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func selectionBar(_ s: CellRect) -> some View {
+        HStack(spacing: 8) {
+            Text("R\(s.minR + 1)–\(s.maxR + 1) · C\(s.minC + 1)–\(s.maxC + 1)")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Spacer()
+            Button("Fill") { fillSelection(currentValue) }
+                .buttonStyle(.borderedProminent)
+            Button("Clear") { fillSelection(Self.emptyCell) }
+                .buttonStyle(.bordered)
+            Button("Done") { selection = nil }
+                .buttonStyle(.bordered)
+        }
+        .font(.subheadline)
+    }
+
+    // MARK: Hot bar
+
+    private var hotBar: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                ForEach(0..<6, id: \.self) { i in
+                    Button {
+                        selectedSlot = i
+                    } label: {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(hotbar[i].color)
+                            .frame(height: 44)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(Color.secondary.opacity(0.5), lineWidth: 1)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(Color.accentColor, lineWidth: selectedSlot == i ? 3 : 0)
+                                    .padding(-3)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    sheet = .swap(selectedSlot)
+                } label: {
+                    Image(systemName: "paintpalette")
+                        .font(.title3)
+                        .frame(width: 44, height: 44)
+                        .background(Color(.secondarySystemBackground))
+                        .cornerRadius(8)
+                }
+            }
+
+            Text("Slot \(selectedSlot + 1): \(hotbar[selectedSlot].name) · #\(hotbar[selectedSlot].hex)  (tap the palette to swap it)")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
+        .padding(.top, 2)
+    }
+
+    // MARK: Drawing logic
+
+    private var currentValue: Int {
+        Int(hotbar[selectedSlot].hex, radix: 16) ?? 0
+    }
+
+    private func handleDrag(_ p: CGPoint, cell: CGFloat) {
+        var r = Int(floor(p.y / cell))
+        var c = Int(floor(p.x / cell))
+
+        if !dragging {
+            dragging = true
+            beginDrag(r, c)
+            return
+        }
+
+        switch tool {
+        case .pen, .eraser:
+            r = min(max(r, -3), rows + 3)
+            c = min(max(c, -3), cols + 3)
+            if let last = lastCell, last.0 != r || last.1 != c {
+                applyStroke(from: last, to: (r, c))
+                lastCell = (r, c)
+            }
+        case .select:
+            updateSelection(r, c)
+        case .bucket:
+            break
+        }
+    }
+
+    private func beginDrag(_ r: Int, _ c: Int) {
+        switch tool {
+        case .pen, .eraser:
+            pushUndo()
+            lastCell = (r, c)
+            applyStroke(from: (r, c), to: (r, c))
+        case .select:
+            selAnchor = (min(max(r, 0), rows - 1), min(max(c, 0), cols - 1))
+            updateSelection(r, c)
+        case .bucket:
+            floodFill(r, c)
+        }
+    }
+
+    private func updateSelection(_ r: Int, _ c: Int) {
+        guard let a = selAnchor else { return }
+        let rr = min(max(r, 0), rows - 1)
+        let cc = min(max(c, 0), cols - 1)
+        selection = CellRect(
+            minR: min(a.0, rr), maxR: max(a.0, rr),
+            minC: min(a.1, cc), maxC: max(a.1, cc)
+        )
+    }
+
+    /// Stamps the brush along a straight line of cells (no gaps on fast drags).
+    private func applyStroke(from a: (Int, Int), to b: (Int, Int)) {
+        let value = tool == .eraser ? Self.emptyCell : currentValue
+        let n = brushSize
+        let off = (n - 1) / 2
+        var copy = cells
+
+        for (r, c) in Self.line(from: a, to: b) {
+            for dr in 0..<n {
+                for dc in 0..<n {
+                    let rr = r - off + dr
+                    let cc = c - off + dc
+                    if rr >= 0 && rr < rows && cc >= 0 && cc < cols {
+                        copy[rr * cols + cc] = value
+                    }
+                }
+            }
+        }
+        cells = copy
+    }
+
+    private func floodFill(_ r: Int, _ c: Int) {
+        guard r >= 0, r < rows, c >= 0, c < cols else { return }
+        let target = cells[r * cols + c]
+        let value = currentValue
+        guard target != value else { return }
+
+        pushUndo()
+        var copy = cells
+        var stack = [(r, c)]
+        while let (cr, cc) = stack.popLast() {
+            guard cr >= 0, cr < rows, cc >= 0, cc < cols else { continue }
+            let i = cr * cols + cc
+            guard copy[i] == target else { continue }
+            copy[i] = value
+            stack.append((cr + 1, cc))
+            stack.append((cr - 1, cc))
+            stack.append((cr, cc + 1))
+            stack.append((cr, cc - 1))
+        }
+        cells = copy
+    }
+
+    private func fillSelection(_ value: Int) {
+        guard let s = selection else { return }
+        pushUndo()
+        var copy = cells
+        for r in s.minR...s.maxR {
+            for c in s.minC...s.maxC {
+                copy[r * cols + c] = value
+            }
+        }
+        cells = copy
+    }
+
+    private static func line(from a: (Int, Int), to b: (Int, Int)) -> [(Int, Int)] {
+        var r0 = a.0
+        var c0 = a.1
+        let r1 = b.0
+        let c1 = b.1
+        let dr = abs(r1 - r0)
+        let dc = abs(c1 - c0)
+        let sr = r0 < r1 ? 1 : -1
+        let sc = c0 < c1 ? 1 : -1
+        var err = dc - dr
+        var out: [(Int, Int)] = []
+
+        while true {
+            out.append((r0, c0))
+            if r0 == r1 && c0 == c1 { break }
+            let e2 = 2 * err
+            if e2 > -dr {
+                err -= dr
+                c0 += sc
+            }
+            if e2 < dc {
+                err += dc
+                r0 += sr
+            }
+        }
+        return out
+    }
+
+    // MARK: Undo / redo / grid
+
+    private func pushUndo() {
+        undoStack.append(DrawSnapshot(rows: rows, cols: cols, cells: cells))
+        if undoStack.count > 60 { undoStack.removeFirst() }
+        redoStack.removeAll()
+    }
+
+    private func undo() {
+        guard let prev = undoStack.popLast() else { return }
+        redoStack.append(DrawSnapshot(rows: rows, cols: cols, cells: cells))
+        restore(prev)
+    }
+
+    private func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(DrawSnapshot(rows: rows, cols: cols, cells: cells))
+        restore(next)
+    }
+
+    private func restore(_ s: DrawSnapshot) {
+        rows = s.rows
+        cols = s.cols
+        cells = s.cells
+        selection = nil
+    }
+
+    private func clearAll() {
+        pushUndo()
+        cells = Array(repeating: Self.emptyCell, count: rows * cols)
+        selection = nil
+    }
+
+    private func resize(toRows nr: Int, cols nc: Int) {
+        guard nr != rows || nc != cols else { return }
+        pushUndo()
+        var new = Array(repeating: Self.emptyCell, count: nr * nc)
+        for r in 0..<min(rows, nr) {
+            for c in 0..<min(cols, nc) {
+                new[r * nc + c] = cells[r * cols + c]
+            }
+        }
+        rows = nr
+        cols = nc
+        cells = new
+        selection = nil
+    }
+
+    // MARK: Colors
+
+    private static func color(_ v: Int) -> Color {
+        Color(
+            red: Double((v >> 16) & 0xFF) / 255.0,
+            green: Double((v >> 8) & 0xFF) / 255.0,
+            blue: Double(v & 0xFF) / 255.0
+        )
+    }
+
+    private static func uiColor(_ v: Int) -> UIColor {
+        UIColor(
+            red: CGFloat((v >> 16) & 0xFF) / 255.0,
+            green: CGFloat((v >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(v & 0xFF) / 255.0,
+            alpha: 1
+        )
+    }
+
+    // MARK: Export
+
+    private func exportPNG() {
+        let px: CGFloat = 20
+        let size = CGSize(width: CGFloat(cols) * px, height: CGFloat(rows) * px)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    let v = cells[r * cols + c]
+                    if v != Self.emptyCell {
+                        Self.uiColor(v).setFill()
+                        ctx.fill(CGRect(x: CGFloat(c) * px, y: CGFloat(r) * px, width: px, height: px))
+                    }
+                }
+            }
+
+            let cg = ctx.cgContext
+            UIColor(white: 0.75, alpha: 1).setStroke()
+            cg.setLineWidth(1)
+            for c in 0...cols {
+                cg.move(to: CGPoint(x: CGFloat(c) * px, y: 0))
+                cg.addLine(to: CGPoint(x: CGFloat(c) * px, y: size.height))
+            }
+            for r in 0...rows {
+                cg.move(to: CGPoint(x: 0, y: CGFloat(r) * px))
+                cg.addLine(to: CGPoint(x: size.width, y: CGFloat(r) * px))
+            }
+            cg.strokePath()
+        }
+
+        if let data = image.pngData() {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("FreeDraw_\(cols)x\(rows).png")
+            try? data.write(to: url)
+            exportURL = url
+            sheet = .share
+        }
+    }
+}

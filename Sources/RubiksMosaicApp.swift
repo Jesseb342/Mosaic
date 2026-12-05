@@ -42,6 +42,15 @@ struct RubiksColor: Equatable {
         }
     }
 
+    /// Name shown in the editor: the palette color's own name when a custom palette is on.
+    var displayName: String {
+        if code >= 6 { return name }
+        if ActivePalette.useCustom {
+            return ActivePalette.slots[min(code, ActivePalette.slots.count - 1)].name
+        }
+        return name
+    }
+
     var rgb: (r: Double, g: Double, b: Double) {
         if code >= 6 {
             return PaletteLibrary.xtermRGB[min(max(code - 6, 0), 255)]
@@ -656,6 +665,27 @@ final class MosaicEngine {
         "\(config.gridCols)×\(config.gridRows) Cube Mosaic  (\(config.cubesWide)×\(config.cubesTall) cubes of \(config.cubeSize)×\(config.cubeSize))"
     }
 
+    /// Layout constants shared by rendering and long-press hit-testing.
+    static let renderMargin: CGFloat = 34
+    static let renderHeaderH: CGFloat = 48
+    static let tileCellSize: CGFloat = 40
+
+    /// Maps a touch point on a displayed tile image to a (row, col) in the full grid.
+    static func tileCell(at point: CGPoint, viewSize: CGSize, spec: TileSpec) -> (row: Int, col: Int)? {
+        guard viewSize.width > 0, viewSize.height > 0 else { return nil }
+        let canvasW = renderMargin * 2 + CGFloat(spec.colCount) * tileCellSize
+        let canvasH = renderHeaderH + renderMargin + CGFloat(spec.rowCount) * tileCellSize + renderMargin
+
+        let x = point.x * (canvasW / viewSize.width) - renderMargin
+        let y = point.y * (canvasH / viewSize.height) - (renderHeaderH + renderMargin)
+        guard x >= 0, y >= 0 else { return nil }
+
+        let c = Int(x / tileCellSize)
+        let r = Int(y / tileCellSize)
+        guard c < spec.colCount, r < spec.rowCount else { return nil }
+        return (spec.rowStart + r, spec.colStart + c)
+    }
+
     static func renderGridImage(
         grid: [[RubiksColor]],
         rowStart: Int,
@@ -666,8 +696,8 @@ final class MosaicEngine {
         cubeSize: Int,
         cellSize: CGFloat = 40
     ) -> UIImage {
-        let margin: CGFloat = 34
-        let headerH: CGFloat = 48
+        let margin = renderMargin
+        let headerH = renderHeaderH
         let gridW = CGFloat(colCount) * cellSize
         let gridH = CGFloat(rowCount) * cellSize
         let canvasSize = CGSize(width: margin * 2 + gridW, height: headerH + margin + gridH + margin)
@@ -806,7 +836,7 @@ final class MosaicEngine {
             colCount: spec.colCount,
             title: spec.title,
             cubeSize: cubeSize,
-            cellSize: 40
+            cellSize: tileCellSize
         )
     }
 
@@ -890,11 +920,54 @@ struct NumberField: View {
     }
 }
 
-/// One tile preview. The image is drawn only when the card scrolls into view.
+/// Transparent overlay that reports where a long press happened.
+struct LongPressLocationView: UIViewRepresentable {
+    var onLongPress: (CGPoint, CGSize) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let recognizer = UILongPressGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handle(_:))
+        )
+        recognizer.minimumPressDuration = 0.45
+        recognizer.allowableMovement = 12
+        view.addGestureRecognizer(recognizer)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onLongPress = onLongPress
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onLongPress: onLongPress)
+    }
+
+    final class Coordinator: NSObject {
+        var onLongPress: (CGPoint, CGSize) -> Void
+
+        init(onLongPress: @escaping (CGPoint, CGSize) -> Void) {
+            self.onLongPress = onLongPress
+        }
+
+        @objc func handle(_ recognizer: UILongPressGestureRecognizer) {
+            guard recognizer.state == .began, let view = recognizer.view else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            onLongPress(recognizer.location(in: view), view.bounds.size)
+        }
+    }
+}
+
+/// One tile preview. The image is drawn only when the card scrolls into view,
+/// and redrawn whenever `version` changes (new grid or an edit).
 struct TileCardView: View {
     let tile: TileSpec
     let grid: [[RubiksColor]]
     let cubeSize: Int
+    let version: Int
+    let onLongPress: (Int, Int) -> Void
     @State private var image: UIImage?
 
     var body: some View {
@@ -903,6 +976,13 @@ struct TileCardView: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
+                    .overlay(
+                        LongPressLocationView { point, size in
+                            if let cell = MosaicEngine.tileCell(at: point, viewSize: size, spec: tile) {
+                                onLongPress(cell.row, cell.col)
+                            }
+                        }
+                    )
                     .cornerRadius(8)
                     .shadow(radius: 1)
             } else {
@@ -910,9 +990,104 @@ struct TileCardView: View {
                     .frame(maxWidth: .infinity, minHeight: 120)
             }
         }
-        .task {
+        .task(id: version) {
             image = MosaicEngine.renderTile(grid: grid, spec: tile, cubeSize: cubeSize)
         }
+    }
+}
+
+/// The cell the user long-pressed.
+struct PixelTarget: Identifiable {
+    let id = UUID()
+    let row: Int
+    let col: Int
+    let current: RubiksColor
+    let sameColorCount: Int
+}
+
+/// Dialog for replacing one pixel, or every pixel of its color, with a palette color.
+struct PixelEditSheet: View {
+    let target: PixelTarget
+    let onApply: (RubiksColor, Bool) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var replaceAll = false
+
+    private func swatch(_ color: RubiksColor) -> some View {
+        RoundedRectangle(cornerRadius: 6)
+            .fill(Color(uiColor: color.uiColor))
+            .frame(width: 32, height: 32)
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color.secondary.opacity(0.4), lineWidth: 1)
+            )
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 12) {
+                        swatch(target.current)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Row \(target.row + 1), Column \(target.col + 1)")
+                                .font(.headline)
+                            Text("Currently \(target.current.displayName)")
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    Picker("Apply to", selection: $replaceAll) {
+                        Text("This pixel").tag(false)
+                        Text("All \(target.sameColorCount) of this color").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+
+                    Text("Replace with")
+                        .font(.subheadline)
+
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                        ForEach(0..<6, id: \.self) { i in
+                            let color = RubiksColor(code: i)
+                            Button {
+                                onApply(color, replaceAll)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 10) {
+                                    swatch(color)
+                                    Text(i == 0 ? "\(color.displayName) (background)" : color.displayName)
+                                        .font(.footnote)
+                                        .foregroundColor(.primary)
+                                        .multilineTextAlignment(.leading)
+                                    Spacer(minLength: 0)
+                                    if color == target.current {
+                                        Image(systemName: "checkmark")
+                                            .foregroundColor(.secondary)
+                                    }
+                                }
+                                .padding(10)
+                                .background(Color(.secondarySystemBackground))
+                                .cornerRadius(10)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(color == target.current)
+                            .opacity(color == target.current ? 0.5 : 1.0)
+                        }
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle("Change Color")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
@@ -931,6 +1106,8 @@ struct ContentView: View {
     @State private var fullGridImage: UIImage?
     @State private var tiles: [TileSpec] = []
     @State private var gridVersion = 0
+    @State private var undoStack: [[[RubiksColor]]] = []
+    @State private var editTarget: PixelTarget?
 
     @State private var exportURLs: [URL] = []
     @State private var showShareSheet = false
@@ -954,8 +1131,23 @@ struct ContentView: View {
                     }
                 }
                 .padding()
+                .sheet(item: $editTarget) { target in
+                    PixelEditSheet(target: target) { newColor, replaceAll in
+                        applyEdit(target: target, newColor: newColor, replaceAll: replaceAll)
+                    }
+                }
             }
             .scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        undoLastEdit()
+                    } label: {
+                        Label("Undo", systemImage: "arrow.uturn.backward")
+                    }
+                    .disabled(undoStack.isEmpty)
+                }
+            }
             .navigationTitle("Cube Mosaic")
             .onChange(of: selectedItem) { _, newItem in
                 Task {
@@ -1131,12 +1323,22 @@ struct ContentView: View {
             Text("\(tiles.count) Sub-Images (\(config.tileCols)×\(config.tileRows) each)")
                 .font(.headline)
 
+            Text("Long-press a cell to change its color.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+
             LazyVStack(spacing: 12) {
                 ForEach(tiles) { tile in
-                    TileCardView(tile: tile, grid: currentGrid, cubeSize: config.cubeSize)
+                    TileCardView(
+                        tile: tile,
+                        grid: currentGrid,
+                        cubeSize: config.cubeSize,
+                        version: gridVersion
+                    ) { row, col in
+                        beginEdit(row: row, col: col)
+                    }
                 }
             }
-            .id(gridVersion)
         }
         .padding()
         .background(Color(.secondarySystemBackground))
@@ -1147,19 +1349,25 @@ struct ContentView: View {
 
     private func regenerate() {
         guard let sourceImage else { return }
-        let cols = config.gridCols
-        let rows = config.gridRows
 
-        let grid = MosaicEngine.buildGrid(
+        currentGrid = MosaicEngine.buildGrid(
             from: sourceImage,
             fitMode: fitMode,
             useDithering: useDithering,
-            cols: cols,
-            rows: rows
+            cols: config.gridCols,
+            rows: config.gridRows
         )
-        currentGrid = grid
+        undoStack = []   // a rebuilt grid discards manual edits
+        tiles = MosaicEngine.makeTileSpecs(config: config)
+        refreshImages()
+    }
+
+    /// Redraws the master grid and tells every tile preview to redraw.
+    private func refreshImages() {
+        let cols = config.gridCols
+        let rows = config.gridRows
         fullGridImage = MosaicEngine.renderGridImage(
-            grid: grid,
+            grid: currentGrid,
             rowStart: 0,
             rowCount: rows,
             colStart: 0,
@@ -1168,8 +1376,46 @@ struct ContentView: View {
             cubeSize: config.cubeSize,
             cellSize: MosaicEngine.fullCellSize(cols: cols, rows: rows)
         )
-        tiles = MosaicEngine.makeTileSpecs(config: config)
         gridVersion += 1
+    }
+
+    // MARK: Manual pixel editing
+
+    private func beginEdit(row: Int, col: Int) {
+        guard row < currentGrid.count, col < currentGrid[row].count else { return }
+        let color = currentGrid[row][col]
+        let count = currentGrid.reduce(0) { total, line in
+            total + line.filter { $0 == color }.count
+        }
+        editTarget = PixelTarget(row: row, col: col, current: color, sameColorCount: count)
+    }
+
+    private func applyEdit(target: PixelTarget, newColor: RubiksColor, replaceAll: Bool) {
+        guard target.row < currentGrid.count, target.col < currentGrid[target.row].count else { return }
+        let old = currentGrid[target.row][target.col]
+        guard old != newColor else { return }
+
+        undoStack.append(currentGrid)
+        if undoStack.count > 20 { undoStack.removeFirst() }
+
+        var grid = currentGrid
+        if replaceAll {
+            for r in grid.indices {
+                for c in grid[r].indices where grid[r][c] == old {
+                    grid[r][c] = newColor
+                }
+            }
+        } else {
+            grid[target.row][target.col] = newColor
+        }
+        currentGrid = grid
+        refreshImages()
+    }
+
+    private func undoLastEdit() {
+        guard let previous = undoStack.popLast() else { return }
+        currentGrid = previous
+        refreshImages()
     }
 
     private func exportAll() {

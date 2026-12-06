@@ -1148,7 +1148,7 @@ struct ContentView: View {
                     .disabled(undoStack.isEmpty)
                 }
             }
-            .navigationTitle("Cube Mosaic")
+            .navigationTitle("Mosaic Maker")
             .onChange(of: selectedItem) { _, newItem in
                 Task {
                     if let data = try? await newItem?.loadTransferable(type: Data.self),

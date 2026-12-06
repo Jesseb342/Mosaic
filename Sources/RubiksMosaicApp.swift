@@ -1012,6 +1012,7 @@ struct PixelEditSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var replaceAll = false
+    @State private var showAllColors = false
 
     private func swatch(_ color: RubiksColor) -> some View {
         RoundedRectangle(cornerRadius: 6)
@@ -1075,6 +1076,15 @@ struct PixelEditSheet: View {
                             .opacity(color == target.current ? 0.5 : 1.0)
                         }
                     }
+
+                    Button {
+                        showAllColors = true
+                    } label: {
+                        Label("Choose from all 256 colors", systemImage: "paintpalette")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
                 }
                 .padding()
             }
@@ -1085,289 +1095,215 @@ struct PixelEditSheet: View {
                     Button("Cancel") { dismiss() }
                 }
             }
+            .sheet(isPresented: $showAllColors) {
+                PaletteColorPicker(slotTitle: "Replace With") { picked in
+                    onApply(RubiksColor(code: 6 + max(0, picked.index)), replaceAll)
+                    dismiss()
+                }
+            }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
 }
 
-struct ContentView: View {
-    @State private var selectedItem: PhotosPickerItem?
-    @State private var sourceImage: UIImage?
-    @State private var fitMode: FitMode = .gridImport
-    @State private var useDithering: Bool = false
-    @State private var colorMode: ColorSelectionMode = .palette
+// MARK: - 4. App model (shared state + page flow)
 
-    @State private var config = MosaicConfig()
-    @State private var ownedCubes: Int?
-    @State private var subjectAspect: Double = 1.0
+enum FlowMode {
+    case draw
+    case importImage
+}
 
-    @State private var currentGrid: [[RubiksColor]] = []
-    @State private var fullGridImage: UIImage?
-    @State private var tiles: [TileSpec] = []
-    @State private var gridVersion = 0
-    @State private var undoStack: [[[RubiksColor]]] = []
-    @State private var editTarget: PixelTarget?
+enum Page: Hashable {
+    case splash, mode, palette, size, draw, picture, method, fit, tiles, export
+}
 
-    @State private var exportURLs: [URL] = []
-    @State private var showShareSheet = false
-    @State private var isExporting = false
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    inputCard
-                    layoutCard
-
-                    CustomPaletteSection(closestMatch: colorMode == .closestMatch, onChange: { regenerate() })
-
-                    if let fullGridImage {
-                        masterGridCard(fullGridImage)
-                    }
-
-                    if !tiles.isEmpty {
-                        tilesCard
-                    }
-                }
-                .padding()
-                .sheet(item: $editTarget) { target in
-                    PixelEditSheet(target: target) { newColor, replaceAll in
-                        applyEdit(target: target, newColor: newColor, replaceAll: replaceAll)
-                    }
-                }
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        undoLastEdit()
-                    } label: {
-                        Label("Undo", systemImage: "arrow.uturn.backward")
-                    }
-                    .disabled(undoStack.isEmpty)
-                }
-            }
-            .navigationTitle("Mosaic Maker")
-            .onChange(of: selectedItem) { _, newItem in
-                Task {
-                    if let data = try? await newItem?.loadTransferable(type: Data.self),
-                       let uiImg = UIImage(data: data) {
-                        sourceImage = uiImg
-                        subjectAspect = MosaicEngine.subjectAspect(of: uiImg)
-                        regenerate()
-                    }
-                }
-            }
-            .onChange(of: fitMode) { _, _ in regenerate() }
-            .onChange(of: useDithering) { _, _ in regenerate() }
-            .onChange(of: colorMode) { _, newMode in
-                ActivePalette.closestMatch = (newMode == .closestMatch)
-                regenerate()
-            }
-            .onChange(of: config) { _, _ in regenerate() }
-            .sheet(isPresented: $showShareSheet) {
-                ShareSheet(items: exportURLs)
-            }
-        }
-    }
-
-    // MARK: Cards
-
-    private var inputCard: some View {
-        VStack(spacing: 12) {
-            PhotosPicker(selection: $selectedItem, matching: .images) {
-                Label(sourceImage == nil ? "Select Image" : "Change Image", systemImage: "photo.on.rectangle")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Color.blue)
-                    .foregroundColor(.white)
-                    .cornerRadius(10)
-            }
-
-            Picker("Sizing Mode", selection: $fitMode) {
-                ForEach(FitMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            Toggle("Enable Dithering (Best for Photos)", isOn: $useDithering)
-                .font(.subheadline)
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Color selection")
-                    .font(.subheadline)
-                Picker("Color selection", selection: $colorMode) {
-                    ForEach(ColorSelectionMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                Text(colorMode == .palette
-                     ? "Uses the closest of the six palette colors."
-                     : "Uses the closest of all 256 colors, so the mosaic can have more than six colors.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-        }
-        .padding()
-        .background(Color(.secondarySystemBackground))
-        .cornerRadius(12)
-    }
-
-    private var layoutCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Cubes & Layout")
-                .font(.headline)
-
-            NumberField(title: "Cube size (\(config.cubeSize)×\(config.cubeSize))", value: $config.cubeSize, range: 2...7)
-            NumberField(title: "Cubes wide", value: $config.cubesWide, range: 1...100)
-            NumberField(title: "Cubes tall", value: $config.cubesTall, range: 1...100)
-
-            Divider()
-
-            HStack {
-                Text("Cubes I own")
-                    .font(.subheadline)
-                Spacer()
-                TextField("optional", value: $ownedCubes, format: .number)
-                    .keyboardType(.numberPad)
-                    .multilineTextAlignment(.trailing)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 110)
-            }
-
-            if let owned = ownedCubes, owned >= 1 {
-                let layouts = MosaicEngine.suggestLayouts(totalCubes: owned, aspect: subjectAspect)
-                Text(sourceImage == nil ? "Suggested layouts" : "Suggested layouts for this picture")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(layouts.enumerated()), id: \.offset) { _, layout in
-                            Button {
-                                config.cubesWide = layout.w
-                                config.cubesTall = layout.h
-                            } label: {
-                                VStack(spacing: 2) {
-                                    Text("\(layout.w)×\(layout.h)")
-                                        .font(.subheadline.bold())
-                                    Text("uses \(layout.w * layout.h)")
-                                        .font(.caption2)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                }
-            }
-
-            Divider()
-
-            Text("Tile size (cubes per exported image)")
-                .font(.subheadline)
-            NumberField(title: "Tile cubes wide", value: $config.tileCubesWide, range: 1...100)
-            NumberField(title: "Tile cubes tall", value: $config.tileCubesTall, range: 1...100)
-
-            Text("\(config.gridCols)×\(config.gridRows) stickers · \(config.totalCubes) cubes · \(config.tileCount) tiles")
-                .font(.footnote)
-                .foregroundColor(.secondary)
-
-            Button("Reset to 3×3 cubes, 10×10 layout") {
-                config = MosaicConfig()
-            }
-            .font(.footnote)
-        }
-        .padding()
-        .background(Color(.secondarySystemBackground))
-        .cornerRadius(12)
-    }
-
-    private func masterGridCard(_ image: UIImage) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Full \(config.gridCols)×\(config.gridRows) Master Grid")
-                    .font(.headline)
-                Spacer()
-                Button {
-                    exportAll()
-                } label: {
-                    if isExporting {
-                        ProgressView()
-                    } else {
-                        Label("Export All \(tiles.count) Tiles", systemImage: "square.and.arrow.up")
-                            .font(.subheadline.bold())
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(isExporting)
-            }
-
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
-                .cornerRadius(8)
-                .shadow(radius: 2)
-        }
-        .padding()
-        .background(Color(.secondarySystemBackground))
-        .cornerRadius(12)
-    }
-
-    private var tilesCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("\(tiles.count) Sub-Images (\(config.tileCols)×\(config.tileRows) each)")
-                .font(.headline)
-
-            Text("Long-press a cell to change its color.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-
-            LazyVStack(spacing: 12) {
-                ForEach(tiles) { tile in
-                    TileCardView(
-                        tile: tile,
-                        grid: currentGrid,
-                        cubeSize: config.cubeSize,
-                        version: gridVersion
-                    ) { row, col in
-                        beginEdit(row: row, col: col)
-                    }
-                }
-            }
-        }
-        .padding()
-        .background(Color(.secondarySystemBackground))
-        .cornerRadius(12)
-    }
-
-    // MARK: Actions
-
-    private func regenerate() {
-        guard let sourceImage else { return }
-
-        currentGrid = MosaicEngine.buildGrid(
-            from: sourceImage,
-            fitMode: fitMode,
-            useDithering: useDithering,
-            cols: config.gridCols,
-            rows: config.gridRows
+extension Color {
+    init(hex: UInt32) {
+        self.init(
+            red: Double((hex >> 16) & 0xFF) / 255.0,
+            green: Double((hex >> 8) & 0xFF) / 255.0,
+            blue: Double(hex & 0xFF) / 255.0
         )
-        undoStack = []   // a rebuilt grid discards manual edits
+    }
+
+    init(rgb: (r: Double, g: Double, b: Double)) {
+        self.init(red: rgb.r / 255.0, green: rgb.g / 255.0, blue: rgb.b / 255.0)
+    }
+}
+
+extension MosaicEngine {
+    /// Zips a folder using the system's file coordinator (no third-party code needed).
+    static func makeZip(from folder: URL, name: String) -> URL? {
+        var result: URL?
+        var coordError: NSError?
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(readingItemAt: folder, options: [.forUploading], error: &coordError) { zipURL in
+            let dest = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            try? FileManager.default.removeItem(at: dest)
+            do {
+                try FileManager.default.copyItem(at: zipURL, to: dest)
+                result = dest
+            } catch {
+                result = nil
+            }
+        }
+        return result
+    }
+}
+
+final class AppModel: ObservableObject {
+    @Published var mode: FlowMode?
+    @Published var pageIndex = 0
+
+    // Settings chosen along the way
+    @Published var config = MosaicConfig()
+    @Published var ownedCubes: Int?
+    @Published var subjectAspect: Double = 1.0
+    @Published var sourceImage: UIImage?
+    @Published var fitMode: FitMode = .gridImport
+    @Published var useDithering = false
+    @Published var colorMode: ColorSelectionMode = .palette
+    @Published var useCustomPalette = false
+    @Published var slots: [PaletteColor] = PaletteLibrary.standardSix
+
+    // The mosaic itself
+    @Published var grid: [[RubiksColor]] = []
+    @Published var tiles: [TileSpec] = []
+    @Published var gridVersion = 0
+    @Published var fullGridImage: UIImage?
+    @Published var editUndo: [[[RubiksColor]]] = []
+    @Published var drawUndo: [[[RubiksColor]]] = []
+    @Published var drawRedo: [[[RubiksColor]]] = []
+
+    var flow: [Page] {
+        switch mode {
+        case .draw?:
+            return [.splash, .mode, .palette, .size, .draw, .tiles, .export]
+        case .importImage?:
+            return [.splash, .mode, .picture, .size, .palette, .method, .fit, .tiles, .export]
+        case nil:
+            return [.splash, .mode]
+        }
+    }
+
+    var page: Page {
+        let f = flow
+        return f[min(pageIndex, f.count - 1)]
+    }
+
+    var isLast: Bool { pageIndex >= flow.count - 1 }
+
+    var stepLabel: String {
+        mode == nil ? "Step 1" : "Step \(pageIndex) of \(flow.count - 1)"
+    }
+
+    // MARK: Navigation
+
+    func next() {
+        let f = flow
+        guard pageIndex < f.count - 1 else { return }
+        let target = f[pageIndex + 1]
+        syncPalette()
+        switch target {
+        case .draw: ensureDrawGrid()
+        case .tiles: buildTiles()
+        default: break
+        }
+        pageIndex += 1
+    }
+
+    func back() {
+        guard pageIndex > 0 else { return }
+        pageIndex -= 1
+        syncPalette()
+    }
+
+    func goHome() {
+        mode = nil
+        pageIndex = 0
+        config = MosaicConfig()
+        ownedCubes = nil
+        subjectAspect = 1.0
+        sourceImage = nil
+        fitMode = .gridImport
+        useDithering = false
+        colorMode = .palette
+        useCustomPalette = false
+        slots = PaletteLibrary.standardSix
+        grid = []
+        tiles = []
+        fullGridImage = nil
+        editUndo = []
+        drawUndo = []
+        drawRedo = []
+        syncPalette()
+    }
+
+    func selectMode(_ newMode: FlowMode) {
+        guard mode != newMode else { return }
+        mode = newMode
+        grid = []
+        tiles = []
+        fullGridImage = nil
+        editUndo = []
+        drawUndo = []
+        drawRedo = []
+        syncPalette()
+    }
+
+    /// Pushes the user's palette choices into the engine's global settings.
+    func syncPalette() {
+        ActivePalette.slots = slots
+        ActivePalette.useCustom = (mode == .draw) || useCustomPalette
+        ActivePalette.closestMatch = (mode == .importImage) && colorMode == .closestMatch
+    }
+
+    // MARK: Building the grid
+
+    func blankGrid(rows: Int, cols: Int) -> [[RubiksColor]] {
+        Array(repeating: Array(repeating: RubiksColor.white, count: cols), count: rows)
+    }
+
+    /// Makes a blank canvas for the chosen size, keeping any existing drawing that still fits.
+    func ensureDrawGrid() {
+        let rows = config.gridRows
+        let cols = config.gridCols
+        if grid.count == rows, grid.first?.count == cols { return }
+
+        var fresh = blankGrid(rows: rows, cols: cols)
+        for r in 0..<min(rows, grid.count) {
+            for c in 0..<min(cols, grid[r].count) {
+                fresh[r][c] = grid[r][c]
+            }
+        }
+        grid = fresh
+        drawUndo = []
+        drawRedo = []
+    }
+
+    func buildTiles() {
+        if mode == .importImage, let image = sourceImage {
+            grid = MosaicEngine.buildGrid(
+                from: image,
+                fitMode: fitMode,
+                useDithering: useDithering,
+                cols: config.gridCols,
+                rows: config.gridRows
+            )
+        } else {
+            ensureDrawGrid()
+        }
+        editUndo = []
         tiles = MosaicEngine.makeTileSpecs(config: config)
         refreshImages()
     }
 
-    /// Redraws the master grid and tells every tile preview to redraw.
-    private func refreshImages() {
+    func refreshImages() {
         let cols = config.gridCols
         let rows = config.gridRows
         fullGridImage = MosaicEngine.renderGridImage(
-            grid: currentGrid,
+            grid: grid,
             rowStart: 0,
             rowCount: rows,
             colStart: 0,
@@ -1379,63 +1315,1320 @@ struct ContentView: View {
         gridVersion += 1
     }
 
-    // MARK: Manual pixel editing
+    // MARK: Fine-tuning edits (sub-image screen)
 
-    private func beginEdit(row: Int, col: Int) {
-        guard row < currentGrid.count, col < currentGrid[row].count else { return }
-        let color = currentGrid[row][col]
-        let count = currentGrid.reduce(0) { total, line in
+    func sameColorCount(of color: RubiksColor) -> Int {
+        grid.reduce(0) { total, line in
             total + line.filter { $0 == color }.count
         }
-        editTarget = PixelTarget(row: row, col: col, current: color, sameColorCount: count)
     }
 
-    private func applyEdit(target: PixelTarget, newColor: RubiksColor, replaceAll: Bool) {
-        guard target.row < currentGrid.count, target.col < currentGrid[target.row].count else { return }
-        let old = currentGrid[target.row][target.col]
+    func applyEdit(target: PixelTarget, newColor: RubiksColor, replaceAll: Bool) {
+        guard target.row < grid.count, target.col < grid[target.row].count else { return }
+        let old = grid[target.row][target.col]
         guard old != newColor else { return }
 
-        undoStack.append(currentGrid)
-        if undoStack.count > 20 { undoStack.removeFirst() }
+        editUndo.append(grid)
+        if editUndo.count > 20 { editUndo.removeFirst() }
 
-        var grid = currentGrid
+        var updated = grid
         if replaceAll {
-            for r in grid.indices {
-                for c in grid[r].indices where grid[r][c] == old {
-                    grid[r][c] = newColor
+            for r in updated.indices {
+                for c in updated[r].indices where updated[r][c] == old {
+                    updated[r][c] = newColor
                 }
             }
         } else {
-            grid[target.row][target.col] = newColor
+            updated[target.row][target.col] = newColor
         }
-        currentGrid = grid
+        grid = updated
         refreshImages()
     }
 
-    private func undoLastEdit() {
-        guard let previous = undoStack.popLast() else { return }
-        currentGrid = previous
+    func undoEdit() {
+        guard let previous = editUndo.popLast() else { return }
+        grid = previous
         refreshImages()
     }
+}
 
-    private func exportAll() {
-        guard !isExporting, !currentGrid.isEmpty else { return }
-        isExporting = true
-        let grid = currentGrid
-        let cfg = config
-        let specs = tiles
+// MARK: - 5. Shared page pieces
 
-        Task {
-            let urls = await Task.detached(priority: .userInitiated) {
-                MosaicEngine.exportFiles(grid: grid, config: cfg, tiles: specs)
-            }.value
-            exportURLs = urls
-            isExporting = false
-            showShareSheet = true
+/// App logo drawn in code (black tile with a glossy M made of cube-colored tiles).
+struct AppLogoView: View {
+    var size: CGFloat = 180
+
+    private static let tiles: [(x: CGFloat, y: CGFloat, hex: UInt32)] = [
+        (0, 104, 0xB71234), (0, 78, 0xFF7300), (0, 52, 0xFFD500), (0, 26, 0x009B48), (0, 0, 0x0046AD),
+        (26, 26, 0xFFFFFF), (52, 52, 0xB71234), (78, 26, 0xFF7300),
+        (104, 0, 0xFFD500), (104, 26, 0x009B48), (104, 52, 0x0046AD), (104, 78, 0xFFFFFF), (104, 104, 0xB71234)
+    ]
+
+    var body: some View {
+        Canvas { ctx, canvasSize in
+            let s = canvasSize.width / 150
+
+            func rr(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat) -> Path {
+                Path(roundedRect: CGRect(x: x * s, y: y * s, width: w * s, height: h * s), cornerRadius: r * s)
+            }
+
+            ctx.fill(rr(0, 0, 150, 150, 34), with: .color(.black))
+
+            for t in Self.tiles {
+                let white = t.hex == 0xFFFFFF
+                let x = 11 + t.x
+                let y = 11 + t.y
+                ctx.fill(rr(x, y, 24, 24, 3), with: .color(Color(hex: t.hex)))
+                ctx.fill(rr(x + 2, y + 16, 20, 6, 2), with: .color(Color.black.opacity(0.16)))
+                ctx.fill(rr(x + 2, y + 2, 20, 10, 2),
+                         with: .color(white ? Color.black.opacity(0.05) : Color.white.opacity(0.30)))
+                ctx.fill(rr(x + 4, y + 4, 7, 2, 1),
+                         with: .color(Color.white.opacity(white ? 0.9 : 0.7)))
+            }
+
+            ctx.drawLayer { layer in
+                layer.clip(to: rr(0, 0, 150, 150, 34))
+
+                var wide = Path()
+                wide.move(to: CGPoint(x: 0, y: 0))
+                wide.addLine(to: CGPoint(x: 104 * s, y: 0))
+                wide.addLine(to: CGPoint(x: 0, y: 104 * s))
+                wide.closeSubpath()
+                layer.fill(wide, with: .color(Color.white.opacity(0.13)))
+
+                var thin = Path()
+                thin.move(to: CGPoint(x: 116 * s, y: 0))
+                thin.addLine(to: CGPoint(x: 132 * s, y: 0))
+                thin.addLine(to: CGPoint(x: 0, y: 132 * s))
+                thin.addLine(to: CGPoint(x: 0, y: 116 * s))
+                thin.closeSubpath()
+                layer.fill(thin, with: .color(Color.white.opacity(0.08)))
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityLabel("Mosaic Maker logo")
+    }
+}
+
+/// Big tappable choice card used on the mode, method and display-mode pages.
+struct OptionCard: View {
+    let icon: String
+    let title: String
+    let text: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: icon)
+                    .font(.title)
+                    .frame(width: 44)
+                    .foregroundColor(selected ? .accentColor : .primary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundColor(.primary)
+                    Text(text)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundColor(selected ? .accentColor : .secondary)
+            }
+            .padding()
+            .background(Color(.secondarySystemBackground))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 2.5)
+            )
+            .cornerRadius(14)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Every page sits in this frame: step label + title on top, Back / Home / Next along the bottom.
+struct PageScaffold<Content: View>: View {
+    @EnvironmentObject var model: AppModel
+
+    let title: String
+    let subtitle: String?
+    let nextEnabled: Bool
+    let nextTitle: String
+    let compactHeader: Bool
+    let content: Content
+
+    @State private var confirmHome = false
+
+    init(
+        title: String,
+        subtitle: String? = nil,
+        nextEnabled: Bool = true,
+        nextTitle: String = "Next",
+        compactHeader: Bool = false,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.nextEnabled = nextEnabled
+        self.nextTitle = nextTitle
+        self.compactHeader = compactHeader
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.stepLabel)
+                    .font(.caption.bold())
+                    .foregroundColor(.secondary)
+                Text(title)
+                    .font(compactHeader ? .headline : .title2.bold())
+                if let subtitle, !compactHeader {
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider()
+            bottomBar
+        }
+        .background(Color(.systemBackground))
+        .alert("Return to home?", isPresented: $confirmHome) {
+            Button("Cancel", role: .cancel) {}
+            Button("Return Home", role: .destructive) { model.goHome() }
+        } message: {
+            Text("Anything you haven't exported will be cleared.")
+        }
+    }
+
+    private var bottomBar: some View {
+        HStack {
+            Button {
+                model.back()
+            } label: {
+                Label("Back", systemImage: "chevron.left")
+            }
+            .buttonStyle(.bordered)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                if model.pageIndex <= 1 {
+                    model.goHome()
+                } else {
+                    confirmHome = true
+                }
+            } label: {
+                Label("Home", systemImage: "house")
+            }
+            .buttonStyle(.bordered)
+
+            Group {
+                if model.isLast {
+                    Color.clear.frame(width: 1, height: 1)
+                } else {
+                    Button {
+                        model.next()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(nextTitle)
+                            Image(systemName: "chevron.right")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!nextEnabled)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .controlSize(.large)
+        .padding(.horizontal)
+        .padding(.vertical, 10)
+    }
+}
+
+// MARK: - 6. Pages
+
+struct RootView: View {
+    @StateObject private var model = AppModel()
+
+    var body: some View {
+        Group {
+            switch model.page {
+            case .splash:  SplashPage()
+            case .mode:    ModePage()
+            case .palette: PalettePage()
+            case .size:    SizePage()
+            case .draw:    DrawPage()
+            case .picture: PicturePage()
+            case .method:  MethodPage()
+            case .fit:     FitPage()
+            case .tiles:   TilesPage()
+            case .export:  ExportPage()
+            }
+        }
+        .environmentObject(model)
+    }
+}
+
+// MARK: Splash
+
+struct SplashPage: View {
+    @EnvironmentObject var model: AppModel
+
+    private func feature(_ icon: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.title3)
+                .frame(width: 28)
+                .foregroundColor(.accentColor)
+            Text(text)
+                .font(.subheadline)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: 18) {
+                    AppLogoView(size: 190)
+                        .shadow(color: .black.opacity(0.25), radius: 10, y: 6)
+                        .padding(.top, 36)
+
+                    Text("Mosaic Maker")
+                        .font(.system(size: 38, weight: .heavy, design: .rounded))
+
+                    Text("Turn pictures and pixel art into Rubik's cube mosaics.")
+                        .font(.title3)
+                        .multilineTextAlignment(.center)
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        feature("photo.on.rectangle", "Import a picture, or draw your own design from scratch.")
+                        feature("paintpalette", "Pick your cube colors from a full 256-color range.")
+                        feature("square.grid.3x3", "Choose the cube size and how many cubes wide and tall.")
+                        feature("slider.horizontal.3", "Fine-tune any sticker, then export a tile-by-tile build guide as a ZIP.")
+                    }
+                    .padding()
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(14)
+                    .padding(.horizontal)
+                }
+                .padding(.bottom, 16)
+            }
+
+            Button {
+                model.next()
+            } label: {
+                Text("Get Started")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .padding()
+        }
+        .background(Color(.systemBackground))
+    }
+}
+
+// MARK: Mode
+
+struct ModePage: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        PageScaffold(title: "What would you like to do?", nextEnabled: model.mode != nil) {
+            VStack(spacing: 16) {
+                OptionCard(
+                    icon: "photo.on.rectangle",
+                    title: "Import a Picture",
+                    text: "Convert a photo or pixel-art pattern into a cube mosaic.",
+                    selected: model.mode == .importImage
+                ) { model.selectMode(.importImage) }
+
+                OptionCard(
+                    icon: "pencil.and.outline",
+                    title: "Free Draw",
+                    text: "Draw your own design on a blank canvas, one sticker at a time.",
+                    selected: model.mode == .draw
+                ) { model.selectMode(.draw) }
+
+                Spacer()
+            }
+            .padding()
         }
     }
 }
 
+// MARK: Palette
+
+struct PalettePage: View {
+    @EnvironmentObject var model: AppModel
+    @State private var editingSlot: Int?
+
+    private var isDraw: Bool { model.mode == .draw }
+    private var showSlots: Bool { isDraw || model.useCustomPalette }
+
+    var body: some View {
+        PageScaffold(
+            title: isDraw ? "Choose Your Colors" : "Choose Your Palette",
+            subtitle: isDraw
+                ? "Pick six colors from the full 256-color range. Color 1 is the background."
+                : "Use the standard cube colors, or pick your own six. Color 1 is the background."
+        ) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if !isDraw {
+                        Toggle("Custom palette", isOn: $model.useCustomPalette)
+                            .font(.headline)
+
+                        if !model.useCustomPalette {
+                            Text("Using the six standard cube colors.")
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                            HStack(spacing: 10) {
+                                ForEach(0..<6, id: \.self) { i in
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .fill(PaletteLibrary.standardSix[i].color)
+                                        .frame(height: 44)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8)
+                                                .stroke(Color.secondary.opacity(0.4), lineWidth: 1)
+                                        )
+                                }
+                            }
+                        }
+                    }
+
+                    if showSlots {
+                        ForEach(0..<6, id: \.self) { i in
+                            Button {
+                                editingSlot = i
+                            } label: {
+                                HStack(spacing: 12) {
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .fill(model.slots[i].color)
+                                        .frame(width: 40, height: 40)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 6)
+                                                .stroke(Color.secondary.opacity(0.4), lineWidth: 1)
+                                        )
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Color \(i + 1)\(i == 0 ? " (background)" : "")")
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                        Text("\(model.slots[i].name)  ·  #\(model.slots[i].hex)")
+                                            .foregroundColor(.primary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .foregroundColor(.secondary)
+                                }
+                                .padding(10)
+                                .background(Color(.secondarySystemBackground))
+                                .cornerRadius(10)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Button("Reset to standard cube colors") {
+                            model.slots = PaletteLibrary.standardSix
+                            model.syncPalette()
+                        }
+                        .font(.footnote)
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.bottom)
+            }
+        }
+        .onChange(of: model.useCustomPalette) { _, _ in model.syncPalette() }
+        .sheet(isPresented: Binding(
+            get: { editingSlot != nil },
+            set: { if !$0 { editingSlot = nil } }
+        )) {
+            let i = editingSlot ?? 0
+            PaletteColorPicker(slotTitle: "Color \(i + 1)") { picked in
+                model.slots[i] = picked
+                model.syncPalette()
+            }
+        }
+    }
+}
+
+// MARK: Size
+
+struct SizePage: View {
+    @EnvironmentObject var model: AppModel
+
+    private var isDraw: Bool { model.mode == .draw }
+
+    var body: some View {
+        PageScaffold(
+            title: isDraw ? "Canvas Size" : "Grid Size",
+            subtitle: "Pick the cube size and how many cubes wide and tall. 3×3 cubes in a 10×10 layout makes a 30×30 grid."
+        ) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    NumberField(
+                        title: "Cube size (\(model.config.cubeSize)×\(model.config.cubeSize))",
+                        value: $model.config.cubeSize,
+                        range: 2...7
+                    )
+                    NumberField(title: "Cubes wide", value: $model.config.cubesWide, range: 1...100)
+                    NumberField(title: "Cubes tall", value: $model.config.cubesTall, range: 1...100)
+
+                    if !isDraw {
+                        Divider()
+
+                        HStack {
+                            Text("Cubes I own")
+                                .font(.subheadline)
+                            Spacer()
+                            TextField("optional", value: $model.ownedCubes, format: .number)
+                                .keyboardType(.numberPad)
+                                .multilineTextAlignment(.trailing)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 110)
+                        }
+
+                        if let owned = model.ownedCubes, owned >= 1 {
+                            let layouts = MosaicEngine.suggestLayouts(totalCubes: owned, aspect: model.subjectAspect)
+                            Text("Suggested layouts for this picture")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(Array(layouts.enumerated()), id: \.offset) { _, layout in
+                                        Button {
+                                            model.config.cubesWide = layout.w
+                                            model.config.cubesTall = layout.h
+                                        } label: {
+                                            VStack(spacing: 2) {
+                                                Text("\(layout.w)×\(layout.h)")
+                                                    .font(.subheadline.bold())
+                                                Text("uses \(layout.w * layout.h)")
+                                                    .font(.caption2)
+                                            }
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                        }
+                                        .buttonStyle(.bordered)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Text("Tile size (cubes per exported image)")
+                        .font(.subheadline)
+                    NumberField(title: "Tile cubes wide", value: $model.config.tileCubesWide, range: 1...100)
+                    NumberField(title: "Tile cubes tall", value: $model.config.tileCubesTall, range: 1...100)
+
+                    Text("\(model.config.gridCols)×\(model.config.gridRows) stickers · \(model.config.totalCubes) cubes · \(model.config.tileCount) tiles")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+
+                    Button("Reset to 3×3 cubes, 10×10 layout") {
+                        model.config = MosaicConfig()
+                    }
+                    .font(.footnote)
+                }
+                .padding(.horizontal)
+                .padding(.bottom)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
+}
+
+// MARK: Picture (import)
+
+struct PicturePage: View {
+    @EnvironmentObject var model: AppModel
+    @State private var item: PhotosPickerItem?
+
+    var body: some View {
+        PageScaffold(
+            title: "Select Your Picture",
+            subtitle: "Pick a photo or a pixel-art pattern from your library.",
+            nextEnabled: model.sourceImage != nil
+        ) {
+            VStack(spacing: 16) {
+                if let image = model.sourceImage {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .cornerRadius(12)
+                        .shadow(radius: 2)
+                        .frame(maxHeight: .infinity)
+                } else {
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(Color(.secondarySystemBackground))
+                        .overlay(
+                            VStack(spacing: 8) {
+                                Image(systemName: "photo")
+                                    .font(.system(size: 44))
+                                Text("No picture selected")
+                                    .font(.subheadline)
+                            }
+                            .foregroundColor(.secondary)
+                        )
+                        .frame(maxHeight: .infinity)
+                }
+
+                PhotosPicker(selection: $item, matching: .images) {
+                    Label(model.sourceImage == nil ? "Select Image" : "Change Image", systemImage: "photo.on.rectangle")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.blue)
+                        .foregroundColor(.white)
+                        .cornerRadius(10)
+                }
+            }
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+        }
+        .onChange(of: item) { _, newItem in
+            Task {
+                if let data = try? await newItem?.loadTransferable(type: Data.self),
+                   let uiImg = UIImage(data: data) {
+                    model.sourceImage = uiImg
+                    model.subjectAspect = MosaicEngine.subjectAspect(of: uiImg)
+                }
+            }
+        }
+    }
+}
+
+// MARK: Color method (import)
+
+struct MethodPage: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        PageScaffold(
+            title: "Color Method",
+            subtitle: "How should the picture's colors become cube colors?"
+        ) {
+            VStack(spacing: 14) {
+                OptionCard(
+                    icon: "paintpalette",
+                    title: "From Palette",
+                    text: "Matches every pixel to the closest of your six palette colors. Best when you're building with real cubes.",
+                    selected: model.colorMode == .palette
+                ) { model.colorMode = .palette }
+
+                OptionCard(
+                    icon: "wand.and.stars",
+                    title: "Closest Match",
+                    text: "Matches pixels against all 256 colors, so the mosaic can use more than six. Only color 1 (the background) from your palette is used.",
+                    selected: model.colorMode == .closestMatch
+                ) { model.colorMode = .closestMatch }
+
+                Spacer()
+            }
+            .padding()
+        }
+        .onChange(of: model.colorMode) { _, _ in model.syncPalette() }
+    }
+}
+
+// MARK: Display method (import)
+
+struct FitPage: View {
+    @EnvironmentObject var model: AppModel
+
+    private func details(_ mode: FitMode) -> (icon: String, text: String) {
+        switch mode {
+        case .gridImport:
+            return ("square.grid.3x3",
+                    "Reads each square straight from a screenshot of a pixel-art pattern with grid lines. Falls back to Fit + Pad if no grid is found.")
+        case .fitHeightPadWhite:
+            return ("arrow.up.left.and.arrow.down.right",
+                    "Crops to the subject and scales it to fit the grid, padding the rest with the background color.")
+        case .centerCropSquare:
+            return ("crop",
+                    "Fills the whole grid with the center of the picture. Best for photos.")
+        }
+    }
+
+    var body: some View {
+        PageScaffold(
+            title: "Display Method",
+            subtitle: "How should the picture be placed on the grid?"
+        ) {
+            ScrollView {
+                VStack(spacing: 14) {
+                    ForEach(FitMode.allCases) { mode in
+                        let d = details(mode)
+                        OptionCard(
+                            icon: d.icon,
+                            title: mode.rawValue,
+                            text: d.text,
+                            selected: model.fitMode == mode
+                        ) { model.fitMode = mode }
+                    }
+
+                    Toggle("Dithering (best for photos)", isOn: $model.useDithering)
+                        .font(.subheadline)
+                        .padding()
+                        .background(Color(.secondarySystemBackground))
+                        .cornerRadius(14)
+                }
+                .padding(.horizontal)
+                .padding(.bottom)
+            }
+        }
+    }
+}
+
+// MARK: Draw
+
+enum DrawTool {
+    case pen, eraser, select, bucket
+}
+
+struct CellRect: Equatable {
+    var minR: Int
+    var maxR: Int
+    var minC: Int
+    var maxC: Int
+}
+
+struct DrawPage: View {
+    @EnvironmentObject var model: AppModel
+
+    @State private var tool: DrawTool = .pen
+    @State private var brushSize = 1
+    @State private var selection: CellRect?
+    @State private var selectedSlot = 1
+    @State private var dragging = false
+    @State private var lastCell: (Int, Int)?
+    @State private var selAnchor: (Int, Int)?
+    @State private var showSwap = false
+
+    private var rows: Int { model.grid.count }
+    private var cols: Int { model.grid.first?.count ?? 0 }
+
+    var body: some View {
+        PageScaffold(title: "Draw Your Mosaic", compactHeader: true) {
+            VStack(spacing: 8) {
+                canvasArea
+
+                if let s = selection {
+                    selectionBar(s)
+                }
+
+                actionRow
+                toolBar
+                hotBar
+            }
+            .padding(.horizontal)
+            .padding(.bottom, 6)
+        }
+        .onChange(of: tool) { _, newTool in
+            if newTool != .select { selection = nil }
+        }
+        .sheet(isPresented: $showSwap) {
+            PaletteColorPicker(slotTitle: "Replace Color \(selectedSlot + 1)") { picked in
+                model.slots[selectedSlot] = picked
+                model.syncPalette()
+            }
+        }
+    }
+
+    // MARK: Canvas
+
+    private var canvasArea: some View {
+        GeometryReader { geo in
+            if rows > 0 && cols > 0 {
+                let cell = max(1, min(geo.size.width / CGFloat(cols), geo.size.height / CGFloat(rows)))
+                let w = cell * CGFloat(cols)
+                let h = cell * CGFloat(rows)
+
+                Canvas { ctx, _ in
+                    let bg = Color(rgb: RubiksColor.white.rgb)
+                    ctx.fill(Path(CGRect(x: 0, y: 0, width: w, height: h)), with: .color(bg))
+
+                    let g = model.grid
+                    for r in 0..<g.count {
+                        let row = g[r]
+                        for c in 0..<row.count where row[c].code != 0 {
+                            let rect = CGRect(x: CGFloat(c) * cell, y: CGFloat(r) * cell, width: cell, height: cell)
+                            ctx.fill(Path(rect), with: .color(Color(rgb: row[c].rgb)))
+                        }
+                    }
+
+                    // Grid lines (every cube edge is heavier so the cube layout is visible)
+                    if cell >= 4 {
+                        let cube = model.config.cubeSize
+                        var thin = Path()
+                        var thick = Path()
+                        for c in 0...cols {
+                            let x = CGFloat(c) * cell
+                            if c % cube == 0 {
+                                thick.move(to: CGPoint(x: x, y: 0)); thick.addLine(to: CGPoint(x: x, y: h))
+                            } else {
+                                thin.move(to: CGPoint(x: x, y: 0)); thin.addLine(to: CGPoint(x: x, y: h))
+                            }
+                        }
+                        for r in 0...rows {
+                            let y = CGFloat(r) * cell
+                            if r % cube == 0 {
+                                thick.move(to: CGPoint(x: 0, y: y)); thick.addLine(to: CGPoint(x: w, y: y))
+                            } else {
+                                thin.move(to: CGPoint(x: 0, y: y)); thin.addLine(to: CGPoint(x: w, y: y))
+                            }
+                        }
+                        ctx.stroke(thin, with: .color(.gray.opacity(0.35)), lineWidth: 0.5)
+                        ctx.stroke(thick, with: .color(.gray.opacity(0.85)), lineWidth: 1)
+                    }
+
+                    if let s = selection {
+                        let rect = CGRect(
+                            x: CGFloat(s.minC) * cell,
+                            y: CGFloat(s.minR) * cell,
+                            width: CGFloat(s.maxC - s.minC + 1) * cell,
+                            height: CGFloat(s.maxR - s.minR + 1) * cell
+                        )
+                        ctx.fill(Path(rect), with: .color(.accentColor.opacity(0.18)))
+                        ctx.stroke(
+                            Path(rect),
+                            with: .color(.accentColor),
+                            style: StrokeStyle(lineWidth: 2, dash: [6, 4])
+                        )
+                    }
+
+                    ctx.stroke(Path(CGRect(x: 0, y: 0, width: w, height: h)), with: .color(.black), lineWidth: 1.5)
+                }
+                .frame(width: w, height: h)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            handleDrag(value.location, cell: cell)
+                        }
+                        .onEnded { _ in
+                            dragging = false
+                            lastCell = nil
+                            selAnchor = nil
+                        }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    // MARK: Controls
+
+    private var actionRow: some View {
+        HStack(spacing: 12) {
+            Button { undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
+                .disabled(model.drawUndo.isEmpty)
+            Button { redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
+                .disabled(model.drawRedo.isEmpty)
+            Spacer()
+            Button(role: .destructive) { clearAll() } label: { Label("Clear", systemImage: "trash") }
+        }
+        .font(.subheadline)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+
+    private var toolBar: some View {
+        HStack(spacing: 4) {
+            sizeButton(1, label: "1×1")
+            sizeButton(2, label: "2×2")
+            sizeButton(3, label: "3×3")
+
+            toolButton("Erase", selected: tool == .eraser, action: { tool = .eraser }) {
+                Image(systemName: "eraser")
+            }
+            toolButton("Select", selected: tool == .select, action: { tool = .select }) {
+                Image(systemName: "rectangle.dashed")
+            }
+            toolButton("Bucket", selected: tool == .bucket, action: { tool = .bucket }) {
+                Image(systemName: "drop.fill")
+            }
+        }
+    }
+
+    private func sizeButton(_ n: Int, label: String) -> some View {
+        let active = tool == .pen && brushSize == n
+        return toolButton(label, selected: active, action: {
+            brushSize = n
+            tool = .pen
+        }) {
+            RoundedRectangle(cornerRadius: 1)
+                .frame(width: CGFloat(n) * 6, height: CGFloat(n) * 6)
+        }
+    }
+
+    private func toolButton<Icon: View>(
+        _ title: String,
+        selected: Bool,
+        action: @escaping () -> Void,
+        @ViewBuilder icon: () -> Icon
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                icon()
+                    .frame(width: 26, height: 26)
+                Text(title)
+                    .font(.caption2)
+            }
+            .foregroundColor(.primary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .background(selected ? Color.accentColor.opacity(0.18) : Color(.secondarySystemBackground))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+            )
+            .cornerRadius(8)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func selectionBar(_ s: CellRect) -> some View {
+        HStack(spacing: 8) {
+            Text("R\(s.minR + 1)–\(s.maxR + 1) · C\(s.minC + 1)–\(s.maxC + 1)")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Spacer()
+            Button("Fill") { fillSelection(RubiksColor(code: selectedSlot)) }
+                .buttonStyle(.borderedProminent)
+            Button("Clear") { fillSelection(RubiksColor.white) }
+                .buttonStyle(.bordered)
+            Button("Done") { selection = nil }
+                .buttonStyle(.bordered)
+        }
+        .font(.subheadline)
+        .controlSize(.small)
+    }
+
+    private var hotBar: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 8) {
+                ForEach(0..<6, id: \.self) { i in
+                    Button {
+                        selectedSlot = i
+                    } label: {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(model.slots[i].color)
+                            .frame(height: 40)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(Color.secondary.opacity(0.5), lineWidth: 1)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(Color.accentColor, lineWidth: selectedSlot == i ? 3 : 0)
+                                    .padding(-3)
+                            )
+                            .overlay(alignment: .bottomTrailing) {
+                                if i == 0 {
+                                    Text("BG")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .padding(.horizontal, 3)
+                                        .background(Capsule().fill(Color(.systemBackground).opacity(0.85)))
+                                        .foregroundColor(.primary)
+                                        .padding(2)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    showSwap = true
+                } label: {
+                    Image(systemName: "paintpalette")
+                        .font(.title3)
+                        .frame(width: 40, height: 40)
+                        .background(Color(.secondarySystemBackground))
+                        .cornerRadius(8)
+                }
+            }
+
+            Text("Color \(selectedSlot + 1): \(model.slots[selectedSlot].name) · #\(model.slots[selectedSlot].hex)")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
+    }
+
+    // MARK: Drawing logic
+
+    private func handleDrag(_ p: CGPoint, cell: CGFloat) {
+        var r = Int(floor(p.y / cell))
+        var c = Int(floor(p.x / cell))
+
+        if !dragging {
+            dragging = true
+            beginDrag(r, c)
+            return
+        }
+
+        switch tool {
+        case .pen, .eraser:
+            r = min(max(r, -3), rows + 3)
+            c = min(max(c, -3), cols + 3)
+            if let last = lastCell, last.0 != r || last.1 != c {
+                applyStroke(from: last, to: (r, c))
+                lastCell = (r, c)
+            }
+        case .select:
+            updateSelection(r, c)
+        case .bucket:
+            break
+        }
+    }
+
+    private func beginDrag(_ r: Int, _ c: Int) {
+        switch tool {
+        case .pen, .eraser:
+            pushUndo()
+            lastCell = (r, c)
+            applyStroke(from: (r, c), to: (r, c))
+        case .select:
+            selAnchor = (min(max(r, 0), rows - 1), min(max(c, 0), cols - 1))
+            updateSelection(r, c)
+        case .bucket:
+            floodFill(r, c)
+        }
+    }
+
+    private func updateSelection(_ r: Int, _ c: Int) {
+        guard let a = selAnchor else { return }
+        let rr = min(max(r, 0), rows - 1)
+        let cc = min(max(c, 0), cols - 1)
+        selection = CellRect(
+            minR: min(a.0, rr), maxR: max(a.0, rr),
+            minC: min(a.1, cc), maxC: max(a.1, cc)
+        )
+    }
+
+    private func applyStroke(from a: (Int, Int), to b: (Int, Int)) {
+        let value = tool == .eraser ? RubiksColor.white : RubiksColor(code: selectedSlot)
+        let n = brushSize
+        let off = (n - 1) / 2
+        var copy = model.grid
+
+        for (r, c) in Self.line(from: a, to: b) {
+            for dr in 0..<n {
+                for dc in 0..<n {
+                    let rr = r - off + dr
+                    let cc = c - off + dc
+                    if rr >= 0 && rr < rows && cc >= 0 && cc < cols {
+                        copy[rr][cc] = value
+                    }
+                }
+            }
+        }
+        model.grid = copy
+    }
+
+    private func floodFill(_ r: Int, _ c: Int) {
+        guard r >= 0, r < rows, c >= 0, c < cols else { return }
+        let target = model.grid[r][c]
+        let value = RubiksColor(code: selectedSlot)
+        guard target != value else { return }
+
+        pushUndo()
+        var copy = model.grid
+        var stack = [(r, c)]
+        while let (cr, cc) = stack.popLast() {
+            guard cr >= 0, cr < rows, cc >= 0, cc < cols else { continue }
+            guard copy[cr][cc] == target else { continue }
+            copy[cr][cc] = value
+            stack.append((cr + 1, cc))
+            stack.append((cr - 1, cc))
+            stack.append((cr, cc + 1))
+            stack.append((cr, cc - 1))
+        }
+        model.grid = copy
+    }
+
+    private func fillSelection(_ value: RubiksColor) {
+        guard let s = selection else { return }
+        pushUndo()
+        var copy = model.grid
+        for r in s.minR...s.maxR {
+            for c in s.minC...s.maxC {
+                copy[r][c] = value
+            }
+        }
+        model.grid = copy
+    }
+
+    private static func line(from a: (Int, Int), to b: (Int, Int)) -> [(Int, Int)] {
+        var r0 = a.0
+        var c0 = a.1
+        let r1 = b.0
+        let c1 = b.1
+        let dr = abs(r1 - r0)
+        let dc = abs(c1 - c0)
+        let sr = r0 < r1 ? 1 : -1
+        let sc = c0 < c1 ? 1 : -1
+        var err = dc - dr
+        var out: [(Int, Int)] = []
+
+        while true {
+            out.append((r0, c0))
+            if r0 == r1 && c0 == c1 { break }
+            let e2 = 2 * err
+            if e2 > -dr {
+                err -= dr
+                c0 += sc
+            }
+            if e2 < dc {
+                err += dc
+                r0 += sr
+            }
+        }
+        return out
+    }
+
+    private func pushUndo() {
+        model.drawUndo.append(model.grid)
+        if model.drawUndo.count > 60 { model.drawUndo.removeFirst() }
+        model.drawRedo.removeAll()
+    }
+
+    private func undo() {
+        guard let prev = model.drawUndo.popLast() else { return }
+        model.drawRedo.append(model.grid)
+        model.grid = prev
+        selection = nil
+    }
+
+    private func redo() {
+        guard let next = model.drawRedo.popLast() else { return }
+        model.drawUndo.append(model.grid)
+        model.grid = next
+        selection = nil
+    }
+
+    private func clearAll() {
+        pushUndo()
+        model.grid = model.blankGrid(rows: rows, cols: cols)
+        selection = nil
+    }
+}
+
+// MARK: Sub-images with fine-tuning
+
+struct TilesPage: View {
+    @EnvironmentObject var model: AppModel
+    @State private var editTarget: PixelTarget?
+
+    var body: some View {
+        PageScaffold(
+            title: "Fine-Tune Your Mosaic",
+            subtitle: "Long-press any cell to change its color."
+        ) {
+            ScrollView {
+                VStack(spacing: 16) {
+                    if let image = model.fullGridImage {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("Full \(model.config.gridCols)×\(model.config.gridRows) Grid")
+                                    .font(.headline)
+                                Spacer()
+                                Button {
+                                    model.undoEdit()
+                                } label: {
+                                    Label("Undo", systemImage: "arrow.uturn.backward")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(model.editUndo.isEmpty)
+                            }
+
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFit()
+                                .cornerRadius(8)
+                                .shadow(radius: 2)
+                        }
+                        .padding()
+                        .background(Color(.secondarySystemBackground))
+                        .cornerRadius(12)
+                    }
+
+                    if !model.tiles.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("\(model.tiles.count) Sub-Images (\(model.config.tileCols)×\(model.config.tileRows) each)")
+                                .font(.headline)
+
+                            LazyVStack(spacing: 12) {
+                                ForEach(model.tiles) { tile in
+                                    TileCardView(
+                                        tile: tile,
+                                        grid: model.grid,
+                                        cubeSize: model.config.cubeSize,
+                                        version: model.gridVersion
+                                    ) { row, col in
+                                        beginEdit(row: row, col: col)
+                                    }
+                                }
+                            }
+                        }
+                        .padding()
+                        .background(Color(.secondarySystemBackground))
+                        .cornerRadius(12)
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.bottom)
+            }
+        }
+        .sheet(item: $editTarget) { target in
+            PixelEditSheet(target: target) { newColor, replaceAll in
+                model.applyEdit(target: target, newColor: newColor, replaceAll: replaceAll)
+            }
+        }
+    }
+
+    private func beginEdit(row: Int, col: Int) {
+        guard row < model.grid.count, col < model.grid[row].count else { return }
+        let color = model.grid[row][col]
+        editTarget = PixelTarget(
+            row: row,
+            col: col,
+            current: color,
+            sameColorCount: model.sameColorCount(of: color)
+        )
+    }
+}
+
+// MARK: Export
+
+struct ExportPage: View {
+    @EnvironmentObject var model: AppModel
+    @State private var isExporting = false
+    @State private var zipURL: URL?
+    @State private var showShare = false
+    @State private var exportFailed = false
+
+    private var colorsUsed: Int {
+        Set(model.grid.flatMap { $0.map { $0.code } }).count
+    }
+
+    var body: some View {
+        PageScaffold(
+            title: "Export",
+            subtitle: "Save your finished mosaic as a ZIP of images."
+        ) {
+            VStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Summary")
+                        .font(.headline)
+                    Text("\(model.config.gridCols)×\(model.config.gridRows) stickers")
+                    Text("\(model.config.totalCubes) cubes (\(model.config.cubeSize)×\(model.config.cubeSize) each)")
+                    Text("\(colorsUsed) colors used")
+                    Text("\(model.tiles.count) tile images plus the full grid")
+                }
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+                .background(Color(.secondarySystemBackground))
+                .cornerRadius(12)
+
+                Button {
+                    export()
+                } label: {
+                    if isExporting {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    } else {
+                        Label("Export ZIP", systemImage: "square.and.arrow.up")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(isExporting)
+
+                Text("The ZIP holds the full grid image and every tile, numbered left to right, top to bottom.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+
+                Spacer()
+            }
+            .padding(.horizontal)
+        }
+        .sheet(isPresented: $showShare) {
+            ShareSheet(items: zipURL.map { [$0] } ?? [])
+        }
+        .alert("Export failed", isPresented: $exportFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The ZIP couldn't be created. Please try again.")
+        }
+    }
+
+    private func export() {
+        guard !isExporting, !model.grid.isEmpty else { return }
+        isExporting = true
+        let grid = model.grid
+        let cfg = model.config
+        let specs = model.tiles
+
+        Task {
+            let url = await Task.detached(priority: .userInitiated) { () -> URL? in
+                let files = MosaicEngine.exportFiles(grid: grid, config: cfg, tiles: specs)
+                guard let folder = files.first?.deletingLastPathComponent() else { return nil }
+                return MosaicEngine.makeZip(
+                    from: folder,
+                    name: "MosaicMaker_\(cfg.gridCols)x\(cfg.gridRows).zip"
+                )
+            }.value
+
+            isExporting = false
+            if let url {
+                zipURL = url
+                showShare = true
+            } else {
+                exportFailed = true
+            }
+        }
+    }
+}
+
+// MARK: - App entry
+
+@main
+struct RubiksMosaicApp: App {
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+        }
+    }
+}
 struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]
     func makeUIViewController(context: Context) -> UIActivityViewController {
@@ -1444,19 +2637,6 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
-@main
-struct RubiksMosaicApp: App {
-    var body: some Scene {
-        WindowGroup {
-            TabView {
-                ContentView()
-                    .tabItem { Label("Mosaic", systemImage: "square.grid.3x3.fill") }
-                FreeDrawView()
-                    .tabItem { Label("Free Draw", systemImage: "pencil") }
-            }
-        }
-    }
-}
 
 // MARK: - Palette model
 
@@ -1720,720 +2900,3 @@ struct PaletteColorPicker: View {
     }
 }
 
-// MARK: - Toggle + six slots (drop this into ContentView)
-
-struct CustomPaletteSection: View {
-    var closestMatch: Bool = false
-    var onChange: () -> Void
-
-    @State private var useCustom = false
-    @State private var slots: [PaletteColor] = PaletteLibrary.standardSix
-    @State private var editingSlot: Int?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Toggle("Custom palette", isOn: $useCustom)
-                .font(.headline)
-
-            if useCustom {
-                Text(closestMatch
-                     ? "Closest Match is on: only slot 1 (the background color) is used."
-                     : "Pick the six colors your cubes use. Slot 1 is the background (blank) color.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-
-                ForEach(0..<6, id: \.self) { i in
-                    Button {
-                        editingSlot = i
-                    } label: {
-                        HStack(spacing: 12) {
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(slots[i].color)
-                                .frame(width: 34, height: 34)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .stroke(Color.secondary.opacity(0.4), lineWidth: 1)
-                                )
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Slot \(i + 1)\(i == 0 ? " (background)" : "")")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                Text("\(slots[i].name)  ·  #\(slots[i].hex)")
-                                    .foregroundColor(.primary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.up.chevron.down")
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(closestMatch && i != 0)
-                    .opacity(closestMatch && i != 0 ? 0.4 : 1.0)
-                }
-
-                Button("Reset to standard cube colors") {
-                    slots = PaletteLibrary.standardSix
-                }
-                .font(.footnote)
-            }
-        }
-        .padding()
-        .background(Color(.secondarySystemBackground))
-        .cornerRadius(12)
-        .onChange(of: useCustom) { _, _ in apply() }
-        .onChange(of: slots) { _, _ in apply() }
-        .sheet(isPresented: Binding(
-            get: { editingSlot != nil },
-            set: { if !$0 { editingSlot = nil } }
-        )) {
-            let i = editingSlot ?? 0
-            PaletteColorPicker(slotTitle: "Slot \(i + 1)") { picked in
-                slots[i] = picked
-            }
-        }
-    }
-
-    private func apply() {
-        ActivePalette.slots = slots
-        ActivePalette.useCustom = useCustom
-        onChange()
-    }
-}
-
-// MARK: - 4. Free Draw mode
-
-
-// MARK: - Free Draw models
-
-struct DrawSnapshot {
-    let rows: Int
-    let cols: Int
-    let cells: [Int]
-}
-
-struct CellRect: Equatable {
-    var minR: Int
-    var maxR: Int
-    var minC: Int
-    var maxC: Int
-}
-
-enum DrawTool {
-    case pen, eraser, select, bucket
-}
-
-enum DrawSheet: Identifiable {
-    case gridSize
-    case share
-    case swap(Int)
-
-    var id: String {
-        switch self {
-        case .gridSize: return "size"
-        case .share: return "share"
-        case .swap(let i): return "swap\(i)"
-        }
-    }
-}
-
-// MARK: - Grid size sheet
-
-struct GridSizeSheet: View {
-    @State private var rows: Int
-    @State private var cols: Int
-    let onApply: (Int, Int) -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    init(rows: Int, cols: Int, onApply: @escaping (Int, Int) -> Void) {
-        _rows = State(initialValue: rows)
-        _cols = State(initialValue: cols)
-        self.onApply = onApply
-    }
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 16) {
-                NumberField(title: "Width (columns)", value: $cols, range: 2...100)
-                NumberField(title: "Height (rows)", value: $rows, range: 2...100)
-
-                HStack(spacing: 8) {
-                    ForEach([16, 30, 48, 64], id: \.self) { n in
-                        Button("\(n)×\(n)") {
-                            rows = n
-                            cols = n
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-
-                Text("Making the grid smaller crops the drawing from the right and bottom. You can undo a resize.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-
-                Button {
-                    onApply(rows, cols)
-                    dismiss()
-                } label: {
-                    Text("Apply \(cols)×\(rows)")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                }
-                .buttonStyle(.borderedProminent)
-
-                Spacer(minLength: 0)
-            }
-            .padding()
-            .navigationTitle("Grid Size")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-            }
-        }
-        .presentationDetents([.medium])
-    }
-}
-
-// MARK: - Free Draw screen
-
-struct FreeDrawView: View {
-    static let emptyCell = -1
-
-    // Canvas
-    @State private var rows = 30
-    @State private var cols = 30
-    @State private var cells: [Int] = Array(repeating: -1, count: 30 * 30)
-    @State private var undoStack: [DrawSnapshot] = []
-    @State private var redoStack: [DrawSnapshot] = []
-
-    // Tools
-    @State private var tool: DrawTool = .pen
-    @State private var brushSize = 1
-    @State private var selection: CellRect?
-
-    // Palette (six hot-bar slots, each swappable with any of the 256 colors)
-    @State private var hotbar: [PaletteColor] = PaletteLibrary.standardSix
-    @State private var selectedSlot = 1
-
-    // Gesture bookkeeping
-    @State private var dragging = false
-    @State private var lastCell: (Int, Int)?
-    @State private var selAnchor: (Int, Int)?
-
-    // Sheets / export
-    @State private var sheet: DrawSheet?
-    @State private var exportURL: URL?
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 10) {
-                canvasArea
-
-                if let s = selection {
-                    selectionBar(s)
-                }
-
-                toolBar
-                hotBar
-            }
-            .padding(.horizontal)
-            .padding(.bottom, 8)
-            .navigationTitle("Free Draw")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { undo() } label: {
-                        Image(systemName: "arrow.uturn.backward")
-                    }
-                    .disabled(undoStack.isEmpty)
-
-                    Button { redo() } label: {
-                        Image(systemName: "arrow.uturn.forward")
-                    }
-                    .disabled(redoStack.isEmpty)
-
-                    Menu {
-                        Button("Grid Size…", systemImage: "square.grid.3x3") {
-                            sheet = .gridSize
-                        }
-                        Button("Export PNG", systemImage: "square.and.arrow.up") {
-                            exportPNG()
-                        }
-                        Button("Clear Canvas", systemImage: "trash", role: .destructive) {
-                            clearAll()
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                }
-            }
-            .onChange(of: tool) { _, newTool in
-                if newTool != .select { selection = nil }
-            }
-            .sheet(item: $sheet) { s in
-                switch s {
-                case .gridSize:
-                    GridSizeSheet(rows: rows, cols: cols) { r, c in
-                        resize(toRows: r, cols: c)
-                    }
-                case .share:
-                    ShareSheet(items: exportURL.map { [$0] } ?? [])
-                case .swap(let slot):
-                    PaletteColorPicker(slotTitle: "Replace Slot \(slot + 1)") { picked in
-                        hotbar[slot] = picked
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: Canvas
-
-    private var canvasArea: some View {
-        GeometryReader { geo in
-            let cell = max(1, min(geo.size.width / CGFloat(cols), geo.size.height / CGFloat(rows)))
-            let w = cell * CGFloat(cols)
-            let h = cell * CGFloat(rows)
-
-            Canvas { ctx, _ in
-                ctx.fill(Path(CGRect(x: 0, y: 0, width: w, height: h)), with: .color(.white))
-
-                if cells.count == rows * cols {
-                    for r in 0..<rows {
-                        for c in 0..<cols {
-                            let v = cells[r * cols + c]
-                            if v != Self.emptyCell {
-                                let rect = CGRect(x: CGFloat(c) * cell, y: CGFloat(r) * cell, width: cell, height: cell)
-                                ctx.fill(Path(rect), with: .color(Self.color(v)))
-                            }
-                        }
-                    }
-                }
-
-                // Grid lines (every 10th line is heavier to help counting)
-                if cell >= 5 {
-                    var thin = Path()
-                    var thick = Path()
-                    for c in 0...cols {
-                        let x = CGFloat(c) * cell
-                        if c % 10 == 0 {
-                            thick.move(to: CGPoint(x: x, y: 0)); thick.addLine(to: CGPoint(x: x, y: h))
-                        } else {
-                            thin.move(to: CGPoint(x: x, y: 0)); thin.addLine(to: CGPoint(x: x, y: h))
-                        }
-                    }
-                    for r in 0...rows {
-                        let y = CGFloat(r) * cell
-                        if r % 10 == 0 {
-                            thick.move(to: CGPoint(x: 0, y: y)); thick.addLine(to: CGPoint(x: w, y: y))
-                        } else {
-                            thin.move(to: CGPoint(x: 0, y: y)); thin.addLine(to: CGPoint(x: w, y: y))
-                        }
-                    }
-                    ctx.stroke(thin, with: .color(.gray.opacity(0.35)), lineWidth: 0.5)
-                    ctx.stroke(thick, with: .color(.gray.opacity(0.8)), lineWidth: 1)
-                }
-
-                if let s = selection {
-                    let rect = CGRect(
-                        x: CGFloat(s.minC) * cell,
-                        y: CGFloat(s.minR) * cell,
-                        width: CGFloat(s.maxC - s.minC + 1) * cell,
-                        height: CGFloat(s.maxR - s.minR + 1) * cell
-                    )
-                    ctx.fill(Path(rect), with: .color(.accentColor.opacity(0.18)))
-                    ctx.stroke(
-                        Path(rect),
-                        with: .color(.accentColor),
-                        style: StrokeStyle(lineWidth: 2, dash: [6, 4])
-                    )
-                }
-
-                ctx.stroke(Path(CGRect(x: 0, y: 0, width: w, height: h)), with: .color(.black), lineWidth: 1.5)
-            }
-            .frame(width: w, height: h)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        handleDrag(value.location, cell: cell)
-                    }
-                    .onEnded { _ in
-                        dragging = false
-                        lastCell = nil
-                        selAnchor = nil
-                    }
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    // MARK: Tool bar
-
-    private var toolBar: some View {
-        HStack(spacing: 4) {
-            sizeButton(1, label: "1×1")
-            sizeButton(2, label: "2×2")
-            sizeButton(3, label: "3×3")
-
-            toolButton("Erase", selected: tool == .eraser, action: { tool = .eraser }) {
-                Image(systemName: "eraser")
-            }
-            toolButton("Select", selected: tool == .select, action: { tool = .select }) {
-                Image(systemName: "rectangle.dashed")
-            }
-            toolButton("Bucket", selected: tool == .bucket, action: { tool = .bucket }) {
-                Image(systemName: "drop.fill")
-            }
-        }
-    }
-
-    private func sizeButton(_ n: Int, label: String) -> some View {
-        let active = tool == .pen && brushSize == n
-        return toolButton(label, selected: active, action: {
-            brushSize = n
-            tool = .pen
-        }) {
-            RoundedRectangle(cornerRadius: 1)
-                .frame(width: CGFloat(n) * 6, height: CGFloat(n) * 6)
-        }
-    }
-
-    private func toolButton<Icon: View>(
-        _ title: String,
-        selected: Bool,
-        action: @escaping () -> Void,
-        @ViewBuilder icon: () -> Icon
-    ) -> some View {
-        Button(action: action) {
-            VStack(spacing: 2) {
-                icon()
-                    .frame(width: 26, height: 26)
-                Text(title)
-                    .font(.caption2)
-            }
-            .foregroundColor(.primary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .background(selected ? Color.accentColor.opacity(0.18) : Color(.secondarySystemBackground))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5)
-            )
-            .cornerRadius(8)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func selectionBar(_ s: CellRect) -> some View {
-        HStack(spacing: 8) {
-            Text("R\(s.minR + 1)–\(s.maxR + 1) · C\(s.minC + 1)–\(s.maxC + 1)")
-                .font(.caption)
-                .foregroundColor(.secondary)
-            Spacer()
-            Button("Fill") { fillSelection(currentValue) }
-                .buttonStyle(.borderedProminent)
-            Button("Clear") { fillSelection(Self.emptyCell) }
-                .buttonStyle(.bordered)
-            Button("Done") { selection = nil }
-                .buttonStyle(.bordered)
-        }
-        .font(.subheadline)
-    }
-
-    // MARK: Hot bar
-
-    private var hotBar: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 8) {
-                ForEach(0..<6, id: \.self) { i in
-                    Button {
-                        selectedSlot = i
-                    } label: {
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(hotbar[i].color)
-                            .frame(height: 44)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(Color.secondary.opacity(0.5), lineWidth: 1)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(Color.accentColor, lineWidth: selectedSlot == i ? 3 : 0)
-                                    .padding(-3)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Button {
-                    sheet = .swap(selectedSlot)
-                } label: {
-                    Image(systemName: "paintpalette")
-                        .font(.title3)
-                        .frame(width: 44, height: 44)
-                        .background(Color(.secondarySystemBackground))
-                        .cornerRadius(8)
-                }
-            }
-
-            Text("Slot \(selectedSlot + 1): \(hotbar[selectedSlot].name) · #\(hotbar[selectedSlot].hex)  (tap the palette to swap it)")
-                .font(.caption2)
-                .foregroundColor(.secondary)
-        }
-        .padding(.top, 2)
-    }
-
-    // MARK: Drawing logic
-
-    private var currentValue: Int {
-        Int(hotbar[selectedSlot].hex, radix: 16) ?? 0
-    }
-
-    private func handleDrag(_ p: CGPoint, cell: CGFloat) {
-        var r = Int(floor(p.y / cell))
-        var c = Int(floor(p.x / cell))
-
-        if !dragging {
-            dragging = true
-            beginDrag(r, c)
-            return
-        }
-
-        switch tool {
-        case .pen, .eraser:
-            r = min(max(r, -3), rows + 3)
-            c = min(max(c, -3), cols + 3)
-            if let last = lastCell, last.0 != r || last.1 != c {
-                applyStroke(from: last, to: (r, c))
-                lastCell = (r, c)
-            }
-        case .select:
-            updateSelection(r, c)
-        case .bucket:
-            break
-        }
-    }
-
-    private func beginDrag(_ r: Int, _ c: Int) {
-        switch tool {
-        case .pen, .eraser:
-            pushUndo()
-            lastCell = (r, c)
-            applyStroke(from: (r, c), to: (r, c))
-        case .select:
-            selAnchor = (min(max(r, 0), rows - 1), min(max(c, 0), cols - 1))
-            updateSelection(r, c)
-        case .bucket:
-            floodFill(r, c)
-        }
-    }
-
-    private func updateSelection(_ r: Int, _ c: Int) {
-        guard let a = selAnchor else { return }
-        let rr = min(max(r, 0), rows - 1)
-        let cc = min(max(c, 0), cols - 1)
-        selection = CellRect(
-            minR: min(a.0, rr), maxR: max(a.0, rr),
-            minC: min(a.1, cc), maxC: max(a.1, cc)
-        )
-    }
-
-    /// Stamps the brush along a straight line of cells (no gaps on fast drags).
-    private func applyStroke(from a: (Int, Int), to b: (Int, Int)) {
-        let value = tool == .eraser ? Self.emptyCell : currentValue
-        let n = brushSize
-        let off = (n - 1) / 2
-        var copy = cells
-
-        for (r, c) in Self.line(from: a, to: b) {
-            for dr in 0..<n {
-                for dc in 0..<n {
-                    let rr = r - off + dr
-                    let cc = c - off + dc
-                    if rr >= 0 && rr < rows && cc >= 0 && cc < cols {
-                        copy[rr * cols + cc] = value
-                    }
-                }
-            }
-        }
-        cells = copy
-    }
-
-    private func floodFill(_ r: Int, _ c: Int) {
-        guard r >= 0, r < rows, c >= 0, c < cols else { return }
-        let target = cells[r * cols + c]
-        let value = currentValue
-        guard target != value else { return }
-
-        pushUndo()
-        var copy = cells
-        var stack = [(r, c)]
-        while let (cr, cc) = stack.popLast() {
-            guard cr >= 0, cr < rows, cc >= 0, cc < cols else { continue }
-            let i = cr * cols + cc
-            guard copy[i] == target else { continue }
-            copy[i] = value
-            stack.append((cr + 1, cc))
-            stack.append((cr - 1, cc))
-            stack.append((cr, cc + 1))
-            stack.append((cr, cc - 1))
-        }
-        cells = copy
-    }
-
-    private func fillSelection(_ value: Int) {
-        guard let s = selection else { return }
-        pushUndo()
-        var copy = cells
-        for r in s.minR...s.maxR {
-            for c in s.minC...s.maxC {
-                copy[r * cols + c] = value
-            }
-        }
-        cells = copy
-    }
-
-    private static func line(from a: (Int, Int), to b: (Int, Int)) -> [(Int, Int)] {
-        var r0 = a.0
-        var c0 = a.1
-        let r1 = b.0
-        let c1 = b.1
-        let dr = abs(r1 - r0)
-        let dc = abs(c1 - c0)
-        let sr = r0 < r1 ? 1 : -1
-        let sc = c0 < c1 ? 1 : -1
-        var err = dc - dr
-        var out: [(Int, Int)] = []
-
-        while true {
-            out.append((r0, c0))
-            if r0 == r1 && c0 == c1 { break }
-            let e2 = 2 * err
-            if e2 > -dr {
-                err -= dr
-                c0 += sc
-            }
-            if e2 < dc {
-                err += dc
-                r0 += sr
-            }
-        }
-        return out
-    }
-
-    // MARK: Undo / redo / grid
-
-    private func pushUndo() {
-        undoStack.append(DrawSnapshot(rows: rows, cols: cols, cells: cells))
-        if undoStack.count > 60 { undoStack.removeFirst() }
-        redoStack.removeAll()
-    }
-
-    private func undo() {
-        guard let prev = undoStack.popLast() else { return }
-        redoStack.append(DrawSnapshot(rows: rows, cols: cols, cells: cells))
-        restore(prev)
-    }
-
-    private func redo() {
-        guard let next = redoStack.popLast() else { return }
-        undoStack.append(DrawSnapshot(rows: rows, cols: cols, cells: cells))
-        restore(next)
-    }
-
-    private func restore(_ s: DrawSnapshot) {
-        rows = s.rows
-        cols = s.cols
-        cells = s.cells
-        selection = nil
-    }
-
-    private func clearAll() {
-        pushUndo()
-        cells = Array(repeating: Self.emptyCell, count: rows * cols)
-        selection = nil
-    }
-
-    private func resize(toRows nr: Int, cols nc: Int) {
-        guard nr != rows || nc != cols else { return }
-        pushUndo()
-        var new = Array(repeating: Self.emptyCell, count: nr * nc)
-        for r in 0..<min(rows, nr) {
-            for c in 0..<min(cols, nc) {
-                new[r * nc + c] = cells[r * cols + c]
-            }
-        }
-        rows = nr
-        cols = nc
-        cells = new
-        selection = nil
-    }
-
-    // MARK: Colors
-
-    private static func color(_ v: Int) -> Color {
-        Color(
-            red: Double((v >> 16) & 0xFF) / 255.0,
-            green: Double((v >> 8) & 0xFF) / 255.0,
-            blue: Double(v & 0xFF) / 255.0
-        )
-    }
-
-    private static func uiColor(_ v: Int) -> UIColor {
-        UIColor(
-            red: CGFloat((v >> 16) & 0xFF) / 255.0,
-            green: CGFloat((v >> 8) & 0xFF) / 255.0,
-            blue: CGFloat(v & 0xFF) / 255.0,
-            alpha: 1
-        )
-    }
-
-    // MARK: Export
-
-    private func exportPNG() {
-        let px: CGFloat = 20
-        let size = CGSize(width: CGFloat(cols) * px, height: CGFloat(rows) * px)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
-            UIColor.white.setFill()
-            ctx.fill(CGRect(origin: .zero, size: size))
-
-            for r in 0..<rows {
-                for c in 0..<cols {
-                    let v = cells[r * cols + c]
-                    if v != Self.emptyCell {
-                        Self.uiColor(v).setFill()
-                        ctx.fill(CGRect(x: CGFloat(c) * px, y: CGFloat(r) * px, width: px, height: px))
-                    }
-                }
-            }
-
-            let cg = ctx.cgContext
-            UIColor(white: 0.75, alpha: 1).setStroke()
-            cg.setLineWidth(1)
-            for c in 0...cols {
-                cg.move(to: CGPoint(x: CGFloat(c) * px, y: 0))
-                cg.addLine(to: CGPoint(x: CGFloat(c) * px, y: size.height))
-            }
-            for r in 0...rows {
-                cg.move(to: CGPoint(x: 0, y: CGFloat(r) * px))
-                cg.addLine(to: CGPoint(x: size.width, y: CGFloat(r) * px))
-            }
-            cg.strokePath()
-        }
-
-        if let data = image.pngData() {
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("FreeDraw_\(cols)x\(rows).png")
-            try? data.write(to: url)
-            exportURL = url
-            sheet = .share
-        }
-    }
-}
